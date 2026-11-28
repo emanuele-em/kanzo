@@ -802,6 +802,7 @@ struct Patch {
     project: Option<String>,
     tags: Option<String>,
     human: Option<bool>,
+    priority: Option<String>,
     url: Option<String>,
     waits_on: Option<String>,
 }
@@ -818,6 +819,7 @@ async fn update_task(State(home): Shared, Path(id): Path<i64>, Json(p): Json<Pat
                 project_id,
                 tags: p.tags,
                 human: p.human,
+                priority: p.priority,
                 url: p.url,
                 waits_on: p.waits_on,
                 escalated: None,
@@ -1136,6 +1138,15 @@ mod tests {
                 line.ends_with(')') && line.contains("](https://github.com/emanuele-em/kanzo/"),
                 "should end with a link to its pull request or commit, after any `thanks @name`: {line}"
             );
+        }
+    }
+
+    #[test]
+    fn the_board_script_uses_no_logical_assignment() {
+        // Chrome 85, Firefox 79 and Safari 14 brought these in. On the older browsers the board
+        // supports, one of them is a syntax error that stops the whole script.
+        for op in ["??=", "||=", "&&="] {
+            assert!(!APP_JS.contains(op), "app.js uses {op}: write it out, as in `if (x === null) x = y;`");
         }
     }
 
