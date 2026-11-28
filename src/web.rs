@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::home::Home;
+use crate::push::Push;
 use crate::share::{self, Change, Net};
 use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
 use crate::{sync, update};
@@ -74,7 +75,9 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     }
     // Cancelling this also ends open MCP streams, which would otherwise hold up shutdown.
     let shutdown = CancellationToken::new();
-    let app = router(home.clone(), guard.clone(), shutdown.clone());
+    let push = Arc::new(Push::load(&home));
+    tokio::spawn(crate::push::watch(push.clone(), home.clone(), shutdown.clone()));
+    let app = router(home.clone(), guard.clone(), shutdown.clone(), push);
     let serve = |listener, stop: CancellationToken| {
         let app = app.clone().into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(
@@ -173,7 +176,7 @@ async fn stop_signal() {
     }
 }
 
-fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router {
+fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<Push>) -> Router {
     // A joined board sends its agents to the shared one, while its page shows both boards.
     let mut agents = Router::new();
     if home.config.mcp_http {
@@ -204,6 +207,12 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router 
         .route("/api/tasks/{id}/images", post(attach_image))
         .route("/api/sync", get(sync_status).post(sync_now).put(sync_repo))
         .route("/api/settings", patch(update_settings));
+    // This computer's browsers, wherever its page shows: it pushes what the board it follows escalates.
+    let notifications = Router::new()
+        .route("/api/push", get(push_key).post(push_add).delete(push_remove))
+        .route("/api/push/pending", post(push_pending))
+        .route_layer(middleware::from_fn(no_guests))
+        .layer(Extension(push));
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
@@ -228,6 +237,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router 
         .route("/api/open", post(open_file).route_layer(middleware::from_fn_with_state(guard.clone(), this_computer)))
         .route("/remote/{*path}", any(remote))
         .merge(board)
+        .merge(notifications)
         .merge(agents)
         .layer(Extension(guard.clone()))
         .layer(middleware::from_fn_with_state(guard, protect))
@@ -394,6 +404,15 @@ async fn remote(Extension(guard): Extension<Arc<Guard>>, mut req: Request) -> Re
 /// A reverse proxy here connects from 127.0.0.1 for whoever reaches it, so a request for one
 /// of `hosts` counts as from another computer too. So does one the proxy says it forwarded:
 /// a proxy that passes on its visitor's `Host` would otherwise let `Host: localhost` through.
+/// Push needs a secure page, which a guest on the network never has, over plain http: nobody
+/// there can add browsers for this computer to push to, or read what they'd show.
+async fn no_guests(req: Request, next: Next) -> Response {
+    if guest(&req).is_some() {
+        return fail(StatusCode::FORBIDDEN, "notifications are for this computer's browsers").into_response();
+    }
+    next.run(req).await
+}
+
 async fn this_computer(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> Response {
     let forwarded = ["forwarded", "x-forwarded-for", "x-forwarded-host"].iter().any(|h| req.headers().contains_key(*h));
     if guest(&req).is_some() || guard.listed(host(&req)) || (guard.proxied() && forwarded) {
@@ -567,6 +586,35 @@ async fn events(
             _ = shutdown.cancelled() => {}
         }
     }
+}
+
+async fn push_key(Extension(push): Extension<Arc<Push>>) -> Response {
+    reply(blocking(move || push.public_key().map(|key| json!({ "key": key }))).await)
+}
+
+async fn push_add(Extension(push): Extension<Arc<Push>>, Json(b): Json<crate::push::Browser>) -> Response {
+    reply(blocking(move || push.add(b).map(|()| json!({}))).await)
+}
+
+#[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+async fn push_remove(Extension(push): Extension<Arc<Push>>, Json(e): Json<Endpoint>) -> Response {
+    reply(blocking(move || push.remove(&e.endpoint).map(|()| json!({}))).await)
+}
+
+/// What a browser's service worker shows when a push wakes it: only what still waits for you,
+/// so a task handled meanwhile, as while the browser was closed, stays quiet.
+async fn push_pending(State(home): Shared, Extension(push): Extension<Arc<Push>>, Json(e): Json<Endpoint>) -> Response {
+    let mut pending = push.take(&e.endpoint);
+    if !pending.tasks.is_empty()
+        && let Some(now) = crate::push::escalated_now(&home).await
+    {
+        pending.tasks.retain(|t| now.iter().any(|n| n.id == t.id && n.shared == t.shared));
+    }
+    Json(pending).into_response()
 }
 
 /// The done column only grows, and every change reloads the board.
@@ -1105,7 +1153,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let hosts = hosts.iter().map(|h| h.to_string()).collect();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, hosts));
-        let mut app = router(home.clone(), guard, CancellationToken::new());
+        let mut app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
         if let Some(ip) = from {
             app = app.layer(Extension(ConnectInfo(SocketAddr::new(ip, 1))));
         }
@@ -1129,7 +1177,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
-        let app = router(home.clone(), guard, shutdown);
+        let app = router(home.clone(), guard, shutdown, Arc::new(Push::load(home)));
         tokio::spawn(async move { axum::serve(listener, app).await });
         let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         conn.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await.unwrap();
@@ -1319,6 +1367,127 @@ mod tests {
         });
     }
 
+    fn escalate(home: &Home, title: &str) -> i64 {
+        let s = home.store().unwrap();
+        let p = match s.find_project("api") {
+            Ok(p) => p,
+            Err(_) => s.create_project("api", "", None).unwrap(),
+        };
+        let id = s.create_task(p.id, title, "").unwrap().id;
+        s.update_task(id, TaskPatch { escalated: Some(true), ..Default::default() }).unwrap();
+        id
+    }
+
+    /// Waits up to `secs` for `push` to have something for the browser at `endpoint`.
+    async fn pushed(push: &Push, endpoint: &str, secs: u64) -> Vec<crate::push::Escalation> {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            let tasks = push.take(endpoint).tasks;
+            if !tasks.is_empty() {
+                return tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn a_browser_subscribes_and_only_this_computer_may() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let (code, key) = get_from(&home, "/api/push").await;
+            assert_eq!((code.as_str(), key["key"].as_str().map(str::len)), ("200", Some(87)), "{key}");
+            let head = |method: &str| format!("{method} /api/push HTTP/1.0\r\nHost: 127.0.0.1:PORT");
+            let browser = r#"{"endpoint":"https://push.example/a","lang":"en"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("POST"), browser).await, "200");
+            let insecure = r#"{"endpoint":"http://push.example/a"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("POST"), insecure).await, "400");
+            let gone = r#"{"endpoint":"https://push.example/a"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("DELETE"), gone).await, "200");
+            assert!(Push::load(&home).is_empty());
+
+            let guest = Some(IpAddr::from([192, 168, 1, 9]));
+            assert_eq!(status(&home, Net::Sharing, &[], guest, &head("POST"), browser).await, "403");
+            assert!(Push::load(&home).is_empty(), "a guest on the network adds nothing");
+        });
+    }
+
+    #[test]
+    fn a_worker_gets_only_what_still_waits_for_you() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let push = Arc::new(Push::load(&home));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let (handled, waiting) = (escalate(&home, "Handled"), escalate(&home, "Waiting"));
+            let now = crate::push::escalated_now(&home).await.unwrap();
+            push.notify(&now);
+            home.store().unwrap().move_task(handled, "done", None).unwrap();
+
+            let asks = Json(Endpoint { endpoint: endpoint.into() });
+            let res = push_pending(State(Arc::new(home.clone())), Extension(push.clone()), asks).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+            let pending: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let ids: Vec<i64> =
+                pending["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+            assert_eq!((pending["lang"].as_str(), ids), (Some("en"), vec![waiting]));
+        });
+    }
+
+    #[test]
+    fn the_watcher_pushes_a_new_escalation_on_this_board() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            escalate(&home, "Before");
+            let push = Arc::new(Push::load(&home));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let stop = CancellationToken::new();
+            tokio::spawn(crate::push::watch(push.clone(), home.clone(), stop.clone()));
+            // Its first look, two seconds in, learns what is escalated already.
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            let id = escalate(&home, "After");
+            let tasks = pushed(&push, endpoint, 5).await;
+            assert_eq!(tasks.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(id, false)]);
+            stop.cancel();
+        });
+    }
+
+    #[test]
+    fn a_joined_computer_follows_the_shared_boards_escalations() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (host_tmp, guest_tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let host = test_home(&host_tmp);
+            let before = escalate(&host, "Before");
+            let port = serve_board(&host, Net::Sharing).await;
+            let guest = test_home(&guest_tmp);
+            std::fs::write(guest.dir.join(share::FILE), format!("join 127.0.0.1:{port}\n")).unwrap();
+            let now = crate::push::escalated_now(&guest).await.unwrap();
+            assert_eq!(now.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(before, true)]);
+
+            let push = Arc::new(Push::load(&guest));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let stop = CancellationToken::new();
+            tokio::spawn(crate::push::watch(push.clone(), guest.clone(), stop.clone()));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let id = escalate(&host, "After");
+            let tasks = pushed(&push, endpoint, 5).await;
+            assert_eq!(tasks.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(id, true)]);
+            stop.cancel();
+        });
+    }
+
     #[test]
     fn settings_change_how_many_events_are_kept() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1390,7 +1559,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, Vec::new()));
-        let app = router(home.clone(), guard, CancellationToken::new());
+        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
         tokio::spawn(
             async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await },
         );

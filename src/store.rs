@@ -868,6 +868,16 @@ impl Store {
         Ok(())
     }
 
+    /// The tasks agents have escalated to the user, as id, project and title, for the board's
+    /// push notifications.
+    pub fn escalated(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, p.slug, t.title FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.escalated ORDER BY t.id",
+        )?;
+        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn search(&self, query: &str, limit: Option<usize>) -> Result<Vec<Task>> {
         self.search_seeing(query, limit, &[])
     }

@@ -1,6 +1,7 @@
 mod export;
 mod home;
 mod mcp;
+mod push;
 mod service;
 mod share;
 #[cfg(unix)]

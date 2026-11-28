@@ -285,6 +285,28 @@ pub async fn is_kanzo(host: &str) -> bool {
     tokio::time::timeout(Duration::from_secs(2), probe).await.ok().flatten().unwrap_or(false)
 }
 
+/// A GET on the shared board, as this computer, for the board's own use, like following it for
+/// escalations: the JSON it answers.
+pub async fn get_json(host: &str, path: &str) -> io::Result<Value> {
+    let mut reply = send(host, "GET", path, &[(COMPUTER_HEADER, computer())], b"").await?;
+    let mut body = String::new();
+    reply.body.read_to_string(&mut body).await?;
+    if reply.status != 200 {
+        return Err(io::Error::other(format!("{path}: {}", reply.status)));
+    }
+    serde_json::from_str(&body).map_err(io::Error::other)
+}
+
+/// The tasks escalated on the shared board, as id, project and title. A host older than
+/// is:escalated reads it as a word, so its answer is checked.
+pub async fn escalated(host: &str) -> io::Result<Vec<(i64, String, String)>> {
+    let tasks = get_json(host, "/api/search?q=is%3Aescalated").await?;
+    let tasks = tasks.as_array().into_iter().flatten().filter(|t| t["escalated"] == true);
+    let task =
+        |t: &Value| Some((t["id"].as_i64()?, t["project"].as_str()?.to_string(), t["title"].as_str()?.to_string()));
+    Ok(tasks.filter_map(task).collect())
+}
+
 fn computer() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(crate::home::hostname)
