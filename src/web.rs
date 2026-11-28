@@ -25,6 +25,7 @@ use crate::{sync, update};
 const INDEX: &str = include_str!("index.html");
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 const APP_JS: &str = include_str!("app.js");
+const SW_JS: &str = include_str!("sw.js");
 const ZH_CN_JS: &str = include_str!("zh-cn.js");
 const LOGO: &[u8] = include_bytes!("logo.png");
 const ICON: &[u8] = include_bytes!("icon.png");
@@ -34,7 +35,7 @@ const MANIFEST: &str = r##"{"id":"/","name":"Kanzo","start_url":"/","display":"s
 /// Scripts only from this server, so even a bug in the Markdown renderer cannot run injected script.
 /// The one inline script, which sets the theme before the first paint, runs by its hash.
 const CSP: &str = "default-src 'none'; script-src 'self' 'sha256-qbmIwOLWfXjTJcvp/pTTPC8bx25itrEad7276b6Vh5A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-                   connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                   connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub async fn serve(home: Home, open: bool) -> Result<()> {
     let port = home.config.port;
@@ -216,6 +217,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/sw.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SW_JS) }))
         .route(
             "/i18n/zh-cn.js",
             get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], ZH_CN_JS) }),
@@ -1174,6 +1176,11 @@ mod tests {
     }
 
     async fn get_stopping(home: &Home, path: &str, shutdown: CancellationToken) -> (String, serde_json::Value) {
+        let (code, body) = get_text(home, path, shutdown).await;
+        (code, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
+    }
+
+    async fn get_text(home: &Home, path: &str, shutdown: CancellationToken) -> (String, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
@@ -1184,7 +1191,7 @@ mod tests {
         let mut reply = String::new();
         conn.read_to_string(&mut reply).await.unwrap();
         let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        (head.split(' ').nth(1).unwrap().to_string(), serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (head.split(' ').nth(1).unwrap().to_string(), body.to_string())
     }
 
     fn test_home(tmp: &tempfile::TempDir) -> Home {
@@ -1411,6 +1418,10 @@ mod tests {
             let guest = Some(IpAddr::from([192, 168, 1, 9]));
             assert_eq!(status(&home, Net::Sharing, &[], guest, &head("POST"), browser).await, "403");
             assert!(Push::load(&home).is_empty(), "a guest on the network adds nothing");
+
+            let (code, worker) = get_text(&home, "/sw.js", CancellationToken::new()).await;
+            assert!(code == "200" && worker.contains("notificationclick"), "{code}");
+            assert!(CSP.contains("worker-src 'self'"), "the page may register it");
         });
     }
 
