@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::home::Home;
+use crate::push::Push;
 use crate::share::{self, Change, Net};
 use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
 use crate::{sync, update};
@@ -24,6 +25,7 @@ use crate::{sync, update};
 const INDEX: &str = include_str!("index.html");
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 const APP_JS: &str = include_str!("app.js");
+const SW_JS: &str = include_str!("sw.js");
 const ZH_CN_JS: &str = include_str!("zh-cn.js");
 const LOGO: &[u8] = include_bytes!("logo.png");
 const ICON: &[u8] = include_bytes!("icon.png");
@@ -33,7 +35,7 @@ const MANIFEST: &str = r##"{"id":"/","name":"Kanzo","start_url":"/","display":"s
 /// Scripts only from this server, so even a bug in the Markdown renderer cannot run injected script.
 /// The one inline script, which sets the theme before the first paint, runs by its hash.
 const CSP: &str = "default-src 'none'; script-src 'self' 'sha256-qbmIwOLWfXjTJcvp/pTTPC8bx25itrEad7276b6Vh5A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-                   connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                   connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub async fn serve(home: Home, open: bool) -> Result<()> {
     let port = home.config.port;
@@ -74,7 +76,9 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     }
     // Cancelling this also ends open MCP streams, which would otherwise hold up shutdown.
     let shutdown = CancellationToken::new();
-    let app = router(home.clone(), guard.clone(), shutdown.clone());
+    let push = Arc::new(Push::load(&home));
+    tokio::spawn(crate::push::watch(push.clone(), home.clone(), shutdown.clone()));
+    let app = router(home.clone(), guard.clone(), shutdown.clone(), push);
     let serve = |listener, stop: CancellationToken| {
         let app = app.clone().into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(
@@ -173,7 +177,7 @@ async fn stop_signal() {
     }
 }
 
-fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router {
+fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<Push>) -> Router {
     // A joined board sends its agents to the shared one, while its page shows both boards.
     let mut agents = Router::new();
     if home.config.mcp_http {
@@ -204,9 +208,16 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router 
         .route("/api/tasks/{id}/images", post(attach_image))
         .route("/api/sync", get(sync_status).post(sync_now).put(sync_repo))
         .route("/api/settings", patch(update_settings));
+    // This computer's browsers, wherever its page shows: it pushes what the board it follows escalates.
+    let notifications = Router::new()
+        .route("/api/push", get(push_key).post(push_add).delete(push_remove))
+        .route("/api/push/pending", post(push_pending))
+        .route_layer(middleware::from_fn(no_guests))
+        .layer(Extension(push));
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/sw.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SW_JS) }))
         .route(
             "/i18n/zh-cn.js",
             get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], ZH_CN_JS) }),
@@ -228,6 +239,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken) -> Router 
         .route("/api/open", post(open_file).route_layer(middleware::from_fn_with_state(guard.clone(), this_computer)))
         .route("/remote/{*path}", any(remote))
         .merge(board)
+        .merge(notifications)
         .merge(agents)
         .layer(Extension(guard.clone()))
         .layer(middleware::from_fn_with_state(guard, protect))
@@ -394,6 +406,15 @@ async fn remote(Extension(guard): Extension<Arc<Guard>>, mut req: Request) -> Re
 /// A reverse proxy here connects from 127.0.0.1 for whoever reaches it, so a request for one
 /// of `hosts` counts as from another computer too. So does one the proxy says it forwarded:
 /// a proxy that passes on its visitor's `Host` would otherwise let `Host: localhost` through.
+/// Push needs a secure page, which a guest on the network never has, over plain http: nobody
+/// there can add browsers for this computer to push to, or read what they'd show.
+async fn no_guests(req: Request, next: Next) -> Response {
+    if guest(&req).is_some() {
+        return fail(StatusCode::FORBIDDEN, "notifications are for this computer's browsers").into_response();
+    }
+    next.run(req).await
+}
+
 async fn this_computer(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> Response {
     let forwarded = ["forwarded", "x-forwarded-for", "x-forwarded-host"].iter().any(|h| req.headers().contains_key(*h));
     if guest(&req).is_some() || guard.listed(host(&req)) || (guard.proxied() && forwarded) {
@@ -546,19 +567,56 @@ async fn events(
 ) -> Response {
     let q = Arc::new(q);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(q.wait.min(EVENTS_WAIT_MAX));
+    // The board is read again only once a write has changed it, which costs a waiting reader as
+    // little as a visible board's poll: opening the board every half second cost four times that.
+    let mut read = None;
     loop {
-        let (h, query) = (home.clone(), q.clone());
-        let result = blocking(move || read_events(&h.store()?, &query)).await;
-        // With nothing new, ask again every half second until the wait is over.
-        let nothing_new = matches!(&result, Ok(Ok(e)) if e.events.is_empty() && !e.reset);
-        if !nothing_new || q.since.is_none() || tokio::time::Instant::now() >= deadline || shutdown.is_cancelled() {
-            return reply(result);
+        let stamp = home.db_stamp();
+        let last = q.since.is_none() || tokio::time::Instant::now() >= deadline || shutdown.is_cancelled();
+        if last || read != Some(stamp) {
+            read = Some(stamp);
+            let (h, query) = (home.clone(), q.clone());
+            let result = blocking(move || read_events(&h.store()?, &query)).await;
+            let nothing_new = matches!(&result, Ok(Ok(e)) if e.events.is_empty() && !e.reset);
+            if !nothing_new || last {
+                return reply(result);
+            }
         }
+        // With nothing new, look again every half second until the wait is over.
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(500)) => {}
             _ = shutdown.cancelled() => {}
         }
     }
+}
+
+async fn push_key(Extension(push): Extension<Arc<Push>>) -> Response {
+    reply(blocking(move || push.public_key().map(|key| json!({ "key": key }))).await)
+}
+
+async fn push_add(Extension(push): Extension<Arc<Push>>, Json(b): Json<crate::push::Browser>) -> Response {
+    reply(blocking(move || push.add(b).map(|()| json!({}))).await)
+}
+
+#[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+async fn push_remove(Extension(push): Extension<Arc<Push>>, Json(e): Json<Endpoint>) -> Response {
+    reply(blocking(move || push.remove(&e.endpoint).map(|()| json!({}))).await)
+}
+
+/// What a browser's service worker shows when a push wakes it: only what still waits for you,
+/// so a task handled meanwhile, as while the browser was closed, stays quiet.
+async fn push_pending(State(home): Shared, Extension(push): Extension<Arc<Push>>, Json(e): Json<Endpoint>) -> Response {
+    let mut pending = push.take(&e.endpoint);
+    if !pending.tasks.is_empty()
+        && let Some(now) = crate::push::escalated_now(&home).await
+    {
+        pending.tasks.retain(|t| now.iter().any(|n| n.id == t.id && n.shared == t.shared));
+    }
+    Json(pending).into_response()
 }
 
 /// The done column only grows, and every change reloads the board.
@@ -1108,7 +1166,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let hosts = hosts.iter().map(|h| h.to_string()).collect();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, hosts));
-        let mut app = router(home.clone(), guard, CancellationToken::new());
+        let mut app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
         if let Some(ip) = from {
             app = app.layer(Extension(ConnectInfo(SocketAddr::new(ip, 1))));
         }
@@ -1129,17 +1187,22 @@ mod tests {
     }
 
     async fn get_stopping(home: &Home, path: &str, shutdown: CancellationToken) -> (String, serde_json::Value) {
+        let (code, body) = get_text(home, path, shutdown).await;
+        (code, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
+    }
+
+    async fn get_text(home: &Home, path: &str, shutdown: CancellationToken) -> (String, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
-        let app = router(home.clone(), guard, shutdown);
+        let app = router(home.clone(), guard, shutdown, Arc::new(Push::load(home)));
         tokio::spawn(async move { axum::serve(listener, app).await });
         let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         conn.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await.unwrap();
         let mut reply = String::new();
         conn.read_to_string(&mut reply).await.unwrap();
         let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        (head.split(' ').nth(1).unwrap().to_string(), serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (head.split(' ').nth(1).unwrap().to_string(), body.to_string())
     }
 
     fn test_home(tmp: &tempfile::TempDir) -> Home {
@@ -1272,6 +1335,182 @@ mod tests {
     }
 
     #[test]
+    fn every_write_changes_the_counter_a_waiting_reader_watches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = test_home(&tmp);
+        let s = home.store().unwrap();
+        let p = s.create_project("api", "", None).unwrap();
+        let mut seen = vec![home.db_stamp().1.unwrap()];
+        let t = s.create_task(p.id, "first", "").unwrap();
+        seen.push(home.db_stamp().1.unwrap());
+        s.add_comment(t.id, "agent", "on it", &[]).unwrap();
+        seen.push(home.db_stamp().1.unwrap());
+        seen.dedup();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert_eq!(crate::home::change_counter(&tmp.path().join("nope.db")), None);
+    }
+
+    #[test]
+    fn a_change_the_counter_misses_still_comes_when_the_wait_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let pid = home.store().unwrap().create_project("api", "", None).unwrap().id;
+            let (_, start) = get_from(&home, "/api/events").await;
+            let writer = home.clone();
+            // Between two of the wait's looks, half a second apart: a write that leaves the
+            // counter as it was, as if it had never bumped it.
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::task::spawn_blocking(move || {
+                    use std::io::{Seek, SeekFrom, Write};
+                    let before = writer.db_stamp().1.unwrap();
+                    writer.store().unwrap().create_task(pid, "unseen", "").unwrap();
+                    let mut file = std::fs::OpenOptions::new().write(true).open(writer.db_path()).unwrap();
+                    file.seek(SeekFrom::Start(24)).unwrap();
+                    file.write_all(&before).unwrap();
+                })
+                .await
+                .unwrap();
+            });
+            let began = Instant::now();
+            let (_, got) = get_from(&home, &format!("/api/events?since={}&wait=2", cursor(&start))).await;
+            assert_eq!(got["events"][0]["kind"], "task.created", "{got}");
+            // On Windows the file's identity is its modified time, which the write changed, so the
+            // wait saw it at once. Elsewhere only the counter could have told, and it didn't.
+            if cfg!(unix) {
+                assert!(began.elapsed() >= Duration::from_millis(1900), "only when the wait ended");
+            }
+        });
+    }
+
+    fn escalate(home: &Home, title: &str) -> i64 {
+        let s = home.store().unwrap();
+        let p = match s.find_project("api") {
+            Ok(p) => p,
+            Err(_) => s.create_project("api", "", None).unwrap(),
+        };
+        let id = s.create_task(p.id, title, "").unwrap().id;
+        s.update_task(id, TaskPatch { escalated: Some(true), ..Default::default() }).unwrap();
+        id
+    }
+
+    /// Waits up to `secs` for `push` to have something for the browser at `endpoint`.
+    async fn pushed(push: &Push, endpoint: &str, secs: u64) -> Vec<crate::push::Escalation> {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            let tasks = push.take(endpoint).tasks;
+            if !tasks.is_empty() {
+                return tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn a_browser_subscribes_and_only_this_computer_may() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let (code, key) = get_from(&home, "/api/push").await;
+            assert_eq!((code.as_str(), key["key"].as_str().map(str::len)), ("200", Some(87)), "{key}");
+            let head = |method: &str| format!("{method} /api/push HTTP/1.0\r\nHost: 127.0.0.1:PORT");
+            let browser = r#"{"endpoint":"https://push.example/a","lang":"en"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("POST"), browser).await, "200");
+            let insecure = r#"{"endpoint":"http://push.example/a"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("POST"), insecure).await, "400");
+            let gone = r#"{"endpoint":"https://push.example/a"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, &head("DELETE"), gone).await, "200");
+            assert!(Push::load(&home).is_empty());
+
+            let guest = Some(IpAddr::from([192, 168, 1, 9]));
+            assert_eq!(status(&home, Net::Sharing, &[], guest, &head("POST"), browser).await, "403");
+            assert!(Push::load(&home).is_empty(), "a guest on the network adds nothing");
+
+            let (code, worker) = get_text(&home, "/sw.js", CancellationToken::new()).await;
+            assert!(code == "200" && worker.contains("notificationclick"), "{code}");
+            assert!(CSP.contains("worker-src 'self'"), "the page may register it");
+        });
+    }
+
+    #[test]
+    fn a_worker_gets_only_what_still_waits_for_you() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let push = Arc::new(Push::load(&home));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let (handled, waiting) = (escalate(&home, "Handled"), escalate(&home, "Waiting"));
+            let now = crate::push::escalated_now(&home).await.unwrap();
+            push.notify(&now);
+            home.store().unwrap().move_task(handled, "done", None).unwrap();
+
+            let asks = Json(Endpoint { endpoint: endpoint.into() });
+            let res = push_pending(State(Arc::new(home.clone())), Extension(push.clone()), asks).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+            let pending: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let ids: Vec<i64> =
+                pending["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+            assert_eq!((pending["lang"].as_str(), ids), (Some("en"), vec![waiting]));
+        });
+    }
+
+    #[test]
+    fn the_watcher_pushes_a_new_escalation_on_this_board() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            escalate(&home, "Before");
+            let push = Arc::new(Push::load(&home));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let stop = CancellationToken::new();
+            tokio::spawn(crate::push::watch(push.clone(), home.clone(), stop.clone()));
+            // Its first look, two seconds in, learns what is escalated already.
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            let id = escalate(&home, "After");
+            let tasks = pushed(&push, endpoint, 5).await;
+            assert_eq!(tasks.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(id, false)]);
+            stop.cancel();
+        });
+    }
+
+    #[test]
+    fn a_joined_computer_follows_the_shared_boards_escalations() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (host_tmp, guest_tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let host = test_home(&host_tmp);
+            let before = escalate(&host, "Before");
+            let port = serve_board(&host, Net::Sharing).await;
+            let guest = test_home(&guest_tmp);
+            std::fs::write(guest.dir.join(share::FILE), format!("join 127.0.0.1:{port}\n")).unwrap();
+            let now = crate::push::escalated_now(&guest).await.unwrap();
+            assert_eq!(now.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(before, true)]);
+
+            let push = Arc::new(Push::load(&guest));
+            push.public_key().unwrap();
+            let endpoint = "https://127.0.0.1:9/never";
+            push.add(crate::push::Browser { endpoint: endpoint.into(), lang: "en".into() }).unwrap();
+            let stop = CancellationToken::new();
+            tokio::spawn(crate::push::watch(push.clone(), guest.clone(), stop.clone()));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let id = escalate(&host, "After");
+            let tasks = pushed(&push, endpoint, 5).await;
+            assert_eq!(tasks.iter().map(|t| (t.id, t.shared)).collect::<Vec<_>>(), [(id, true)]);
+            stop.cancel();
+        });
+    }
+
+    #[test]
     fn settings_change_how_many_events_are_kept() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
@@ -1342,7 +1581,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, Vec::new()));
-        let app = router(home.clone(), guard, CancellationToken::new());
+        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
         tokio::spawn(
             async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await },
         );

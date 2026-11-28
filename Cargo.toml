@@ -32,10 +32,15 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "net", "signal", "io-u
 tokio-util = { version = "0.7.20", features = ["io"] }
 # Kanzo reads config.toml and never writes TOML.
 toml = { version = "1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+# Signs Web Push requests (VAPID, ES256), so a browser shows an escalation with the board closed.
+# Only the curve and ECDSA: no PEM, no precomputed tables.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+# Already built for rmcp: the VAPID key's randomness and its base64url.
+getrandom = "0.4.3"
+base64 = "0.23.1"
 
 [dev-dependencies]
-# Already built for rmcp; the CSP test hashes the board's inline script with them.
-base64 = "0.23.1"
+# Already built for rmcp; the CSP test hashes the board's inline script with it.
 sha2 = "0.11.1"
 tempfile = "3.27.0"
 

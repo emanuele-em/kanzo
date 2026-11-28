@@ -136,7 +136,9 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
         // This machine's settings, and what it does on the network, stay here. A config.toml already
         // in the board stays too: taking it out would delete the file on machines with an older Kanzo
         // when they pull, and a Pi would forget its listen.
-        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &format!(":(exclude){}", crate::share::FILE)])?;
+        // push.json and its temporary copy hold this computer's push key and browsers.
+        let (share, push) = (format!(":(exclude){}", crate::share::FILE), format!(":(exclude){}*", crate::push::FILE));
+        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &share, &push])?;
         if lock.is_some() { String::new() } else { format!("\n{NO_LOCKS}") }
     };
     if !git_ok(&["diff", "--cached", "--quiet"]) {
@@ -328,6 +330,22 @@ mod tests {
             db.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).unwrap();
         assert_eq!(version, "999");
         assert!(format!("{:#}", Home::open(b.dir.clone()).unwrap_err()).contains(newer));
+    }
+
+    #[test]
+    fn the_push_key_and_browsers_stay_on_each_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pi, laptop) = two_machines(tmp.path());
+        crate::push::Push::load(&pi).public_key().unwrap();
+        // As a write that failed halfway would leave it.
+        std::fs::write(pi.dir.join(format!("{}.tmp", crate::push::FILE)), "{}").unwrap();
+        pi.store().unwrap().create_project("pi", "", None).unwrap();
+        sync(&pi, None, false).unwrap();
+        sync(&laptop, None, false).unwrap();
+
+        assert_eq!(laptop.store().unwrap().list_projects().unwrap()[0].slug, "pi");
+        assert!(!git(&pi.dir, false, &["ls-files"]).unwrap().contains(crate::push::FILE));
+        assert!(!laptop.dir.join(crate::push::FILE).exists());
     }
 
     #[test]

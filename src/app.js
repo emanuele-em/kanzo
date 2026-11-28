@@ -406,6 +406,7 @@ async function loadBoard() {
     state.changes = board.changes;
     $("#offline").hidden = true;
     render();
+    offerNotifications();
   } catch (e) {
     if (request !== boardRequest) return;
     if (state.project !== "all" && /no project/.test(e.message)) {
@@ -942,7 +943,7 @@ const QUALIFIERS = new Map([
   ["tag", anyText], ["status", anyText], ["project", anyText], ["title", anyText], ["description", anyText],
   ["url", anyText], ["comment", anyText], ["id", inRange(isNumber)], ["comments", inRange(isNumber)],
   ["images", inRange(isNumber)], ["created", inRange(isDate)], ["updated", inRange(isDate)], ["priority", inRange(isPriority)],
-  ["is", (v) => v === "human" || v === "waiting"], ["has", isField], ["no", isField],
+  ["is", (v) => ["human", "waiting", "escalated"].includes(v)], ["has", isField], ["no", isField],
 ]);
 
 // A part of a query, read as the server reads it. Null for a word.
@@ -1310,18 +1311,22 @@ function hideNewProject() {
 // off, as a sandboxed frame does, and it then answers Cancel without asking.
 let answerAsk = null;
 
-function ask(message) {
+// `onYes` runs in the click itself, where a browser lets the page ask for a permission.
+function ask(message, { yes = tr("OK"), no = tr("Cancel"), onYes } = {}) {
   answerAsk?.(false);
   const back = document.activeElement;
   $("#ask-text").textContent = message;
+  $("#ask-ok").textContent = yes;
+  $("#ask-cancel").textContent = no;
   $("#ask-dialog").hidden = false;
   $("#ask-ok").focus();
   return new Promise((resolve) => {
-    answerAsk = (yes) => {
+    answerAsk = (answer) => {
       answerAsk = null;
       $("#ask-dialog").hidden = true;
       back?.focus?.();
-      resolve(yes);
+      if (answer) onYes?.();
+      resolve(answer);
     };
   });
 }
@@ -1957,6 +1962,107 @@ function schedulePoll() {
   setTimeout(poll, 2000);
 }
 
+// A system notification when an agent escalates a task, even with no board page open: this
+// computer's Kanzo pushes to the board's service worker, sw.js, which shows it. A click brings
+// back the installed app's window, or a board tab, at the task. Turned on per browser.
+let offered = false;
+
+// Push needs a secure page, like localhost: over http from another computer, browsers refuse it.
+const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && window.isSecureContext;
+
+function notifyOn() {
+  return canNotify() && Notification.permission === "granted" && localStorageGet("kanzo.notify") === "1";
+}
+
+// The installed app's window says so in its address: that's how the service worker tells it
+// from a tab when a notification is clicked. Again when the browser moves the page between a tab
+// and the app's window, which it does without reloading.
+{
+  const standalone = matchMedia("(display-mode: standalone)");
+  const mark = () => {
+    const app = standalone.matches;
+    if (app !== new URLSearchParams(location.search).has("app")) history.replaceState(null, "", (app ? "/?app" : "/") + location.hash);
+  };
+  mark();
+  if (standalone.addEventListener) standalone.addEventListener("change", mark);
+  else standalone.addListener(mark);
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.open) location.hash = "#" + e.data.open; });
+}
+
+function fromBase64Url(text) {
+  return Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+}
+
+// Registers the worker, and this browser with Kanzo. Again on every load while they're on, so
+// Kanzo learns it back if push.json was lost, and a new key gets a new subscription.
+async function subscribe() {
+  const worker = await navigator.serviceWorker.register("/sw.js");
+  await navigator.serviceWorker.ready;
+  const key = fromBase64Url((await api("GET", "/push", null, "local")).key);
+  let sub = await worker.pushManager.getSubscription();
+  const had = new Uint8Array(sub?.options?.applicationServerKey || []);
+  if (sub && (had.length !== key.length || had.some((b, i) => b !== key[i]))) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  if (!sub) sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api("POST", "/push", { endpoint: sub.endpoint, lang: LANG }, "local");
+}
+
+async function unsubscribe() {
+  const worker = await navigator.serviceWorker.getRegistration("/");
+  const sub = await worker?.pushManager.getSubscription();
+  if (!sub) return;
+  try { await api("DELETE", "/push", { endpoint: sub.endpoint }, "local"); } catch {}
+  await sub.unsubscribe();
+}
+
+if (notifyOn()) subscribe().catch(() => {});
+
+// Safari before 15 answers the permission request with a callback, not a promise.
+function askNotifications() {
+  return new Promise((resolve) => Notification.requestPermission(resolve)?.then(resolve));
+}
+
+// Called in a click: a browser asks for permission only then. A prompt closed without an answer
+// leaves them undecided, so the board offers them again after the next update.
+async function setNotifications(on) {
+  if (on) {
+    const answer = await askNotifications();
+    if (answer === "denied") toast(tr("This browser blocks notifications from the board: allow them in its site settings."));
+    if (answer !== "granted") return false;
+    // Subscribing reaches the browser's push service, so it fails offline, and in a browser
+    // that turns push off, like Brave by default.
+    try { await subscribe(); } catch (err) {
+      toast(tr("Notifications couldn't be turned on: {0}", err.message));
+      return false;
+    }
+  } else {
+    try { await unsubscribe(); } catch {}
+  }
+  localStorageSet("kanzo.notify", on ? "1" : "0");
+  return on;
+}
+
+$("#settings-notify").addEventListener("change", async (e) => { e.target.checked = await setNotifications(e.target.checked); });
+
+// The first time the board opens, and again after each update, until they're turned on, or off
+// in Settings: "Not now" only waits for the next version. A browser never asks for permission
+// without a click, so the board asks first, in the page. The version is this computer's, as a
+// shared board's may differ and would bring the offer back on each switch between them.
+function offerNotifications() {
+  if (offered || !pageVersion || !canNotify() || Notification.permission === "denied") return;
+  if (localStorageGet("kanzo.notify") !== null) return;
+  if (localStorageGet("kanzo.notifyOffered") === pageVersion || !$("#ask-dialog").hidden) return;
+  // Once a page too, where storage is off, as in some private windows.
+  offered = true;
+  localStorageSet("kanzo.notifyOffered", pageVersion);
+  ask(tr("Get a notification on this computer when an agent escalates a task to you? You can change it in Settings."),
+      { yes: tr("Turn on"), no: tr("Not now"), onYes: () => setNotifications(true) });
+}
+
 let syncing = false;
 
 async function syncNow(keep) {
@@ -2175,6 +2281,8 @@ function openSettings(section = "board") {
   $("#settings-backlog").checked = state.board?.statuses.includes("backlog") ?? false;
   // A board on an older version sends no events_kept.
   $("#settings-events-kept").value = state.board?.events_kept ?? 1000;
+  $("#settings-notify-row").hidden = !canNotify();
+  $("#settings-notify").checked = notifyOn();
   document.querySelectorAll("[data-property]").forEach((box) => { box.checked = !isPropertyHidden(box.dataset.property); });
   $("#sync-url").value = syncRemote || "";
   $("#sync-create").hidden = !!syncRemote;

@@ -889,6 +889,16 @@ impl Store {
         Ok(())
     }
 
+    /// The tasks agents have escalated to the user, as id, project and title, for the board's
+    /// push notifications.
+    pub fn escalated(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, p.slug, t.title FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.escalated ORDER BY t.id",
+        )?;
+        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn search(&self, query: &str, limit: Option<usize>) -> Result<Vec<Task>> {
         self.search_seeing(query, limit, &[])
     }
@@ -1561,6 +1571,7 @@ impl Filter {
             }
             ("is", "human") => "t.human".to_string(),
             ("is", "waiting") => WAITING.to_string(),
+            ("is", "escalated") => "t.escalated".to_string(),
             ("has" | "no", "description") => "t.description <> ''".to_string(),
             ("has" | "no", "tags") => "t.tags <> ''".to_string(),
             ("has" | "no", "url") => "t.url <> ''".to_string(),
@@ -2536,6 +2547,20 @@ mod tests {
         s.update_task(l, TaskPatch { description: Some("status:doing is the text".into()), ..Default::default() })
             .unwrap();
         assert_eq!(ids("\"status:doing\""), [l]);
+    }
+
+    #[test]
+    fn is_escalated_finds_what_agents_handed_to_the_user() {
+        let (_dir, s) = store();
+        let api = s.create_project("api", "", None).unwrap();
+        let plain = s.create_task(api.id, "Plain", "").unwrap().id;
+        let handed = s.create_task(api.id, "Handed over", "").unwrap().id;
+        let escalate = TaskPatch { status: Some("review".into()), escalated: Some(true), ..Default::default() };
+        s.update_task(handed, escalate).unwrap();
+        let ids = |q: &str| s.search(q, None).unwrap().iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!((ids("is:escalated"), ids("-is:escalated")), (vec![handed], vec![plain]));
+        s.move_task(handed, "todo", None).unwrap();
+        assert!(ids("is:escalated").is_empty(), "a move ends it");
     }
 
     #[test]
