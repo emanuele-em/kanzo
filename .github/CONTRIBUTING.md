@@ -48,6 +48,7 @@ Where things are:
 | `src/sync.rs` | `kanzo sync` |
 | `src/share.rs` | `kanzo share`, `join` and `leave`: sharing the board on the network |
 | `src/export.rs` | `kanzo export` |
+| `src/push.rs`, `src/sw.js` | Notifications: the Web Push sender, and the board's service worker that shows them |
 | `src/service.rs` | `kanzo service` |
 
 ## How it stays light
@@ -55,6 +56,7 @@ Where things are:
 - **One thread** runs the server; database work goes to at most 8 helper threads, which exit when idle.
 - **One short SQLite connection per operation,** with a 5-second busy timeout, so the board and any number of agents can write at once, and `kanzo sync` can safely swap the file between operations. The database uses a rollback journal instead of WAL, because with short connections WAL created and deleted two files on every request. Now a read touches no extra files, and each operation is about 3 times faster.
 - **Cheap polling:** the board asks for a change token every 2 seconds, only while its tab is visible, and waits for each answer before asking again. Database triggers bump the token on every write.
+- **Notifications by Web Push:** while a browser has them on, the board reads `kanzo.db`'s 4-byte change counter every 2 seconds and opens the board only when it changed; on a computer that joined another board, it waits on that board's `/api/events` instead. A push is empty and signed with this computer's VAPID key (the only reason for `p256`), and curl sends it; the browser's service worker then asks Kanzo what to show, so no task goes through the push service.
 - **Small pages:** the board loads only the newest 50 done tasks until you ask for more or search, so a board that has piled up thousands of done tasks reloads as fast as a new one.
 - **Few tokens for agents:** MCP replies are short plain text, and the tool list agents read at the start of every session is kept small (about 3 KB).
 - **Release profile:** `opt-level = "s"` with full LTO measured 30% smaller than the default at the same speed.
