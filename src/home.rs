@@ -149,6 +149,12 @@ impl Home {
         }
     }
 
+    /// What changes with every write to the board: the file's identity and SQLite's change
+    /// counter. Cheap enough to check every half second, without opening the board.
+    pub fn db_stamp(&self) -> (u64, Option<[u8; 4]>) {
+        (self.db_identity(), change_counter(&self.db_path()))
+    }
+
     /// Callers keep it for one operation only, so a database replaced by `kanzo sync`
     /// is picked up on the next one. The shared lock lets sync wait for it to finish.
     pub fn store(&self) -> store::Result<Store> {
@@ -295,6 +301,19 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let partial = path.with_extension("part");
     fs::write(&partial, bytes)?;
     fs::rename(&partial, path)
+}
+
+/// SQLite's file change counter, 4 bytes at offset 24 of kanzo.db. With Kanzo's rollback journal
+/// and normal locking, every commit from any process bumps it; in WAL mode or with exclusive
+/// locking it wouldn't, and a reader waiting on changes would hear of them only when its wait
+/// ends. It's read on the caller's thread: 28 bytes of a file the system has cached cost less
+/// than handing them to a helper thread. None if it can't be read, as while kanzo sync swaps the
+/// file: then the board is read to find out.
+pub(crate) fn change_counter(db: &Path) -> Option<[u8; 4]> {
+    use std::io::Read;
+    let mut head = [0; 28];
+    File::open(db).ok()?.read_exact(&mut head).ok()?;
+    Some([head[24], head[25], head[26], head[27]])
 }
 
 #[cfg(test)]
