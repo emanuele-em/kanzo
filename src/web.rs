@@ -595,7 +595,7 @@ async fn push_key(Extension(push): Extension<Arc<Push>>) -> Response {
 }
 
 async fn push_add(Extension(push): Extension<Arc<Push>>, Json(b): Json<crate::push::Browser>) -> Response {
-    reply(blocking(move || push.add(b).map(|()| json!({}))).await)
+    reply(blocking(move || push.add(b).map(|added| json!({ "renew": !added }))).await)
 }
 
 #[derive(Deserialize)]
@@ -1429,6 +1429,13 @@ mod tests {
             let guest = Some(IpAddr::from([192, 168, 1, 9]));
             assert_eq!(status(&home, Net::Sharing, &[], guest, &head("POST"), browser).await, "403");
             assert!(Push::load(&home).is_empty(), "a guest on the network adds nothing");
+
+            // One its push service refused is told to subscribe anew.
+            std::fs::write(home.dir.join(crate::push::FILE), r#"{"gone":["https://push.example/a"]}"#).unwrap();
+            let refused = crate::push::Browser { endpoint: "https://push.example/a".into(), lang: "en".into() };
+            let res = push_add(Extension(Arc::new(Push::load(&home))), Json(refused)).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 10).await.unwrap();
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({ "renew": true }));
 
             let (code, worker) = get_text(&home, "/sw.js", CancellationToken::new()).await;
             assert!(code == "200" && worker.contains("notificationclick"), "{code}");
