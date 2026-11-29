@@ -2379,16 +2379,27 @@ const UPDATE_TEXT = {
   shared: { label: "Update shared board to {0}", button: "#update-shared" },
 };
 
-function showUpdate({ current, available }, board = "local") {
+function showUpdate({ current, available, command }, board = "local") {
   const button = $(UPDATE_TEXT[board].button);
   button.hidden = !available;
   if (!available) return;
   button.querySelector("span:last-child").textContent = tr(UPDATE_TEXT[board].label, available);
   button.title = board === "shared" ? tr("The shared board has {0}", current) : tr("You have {0}", current);
+  if (command) {
+    button.onclick = () => toast(howToUpdate(available, command, board));
+    return;
+  }
   const question = board === "shared"
     ? tr("Update the shared board from {0} to {1}? It restarts, which takes a few seconds.", current, available)
     : tr("Update Kanzo from {0} to {1}? The board restarts, which takes a few seconds.", current, available);
   button.onclick = async () => { if (await ask(question)) installUpdate(available, board); };
+}
+
+// Homebrew updates a Kanzo it installed, and the board then restarts on the new program by itself.
+function howToUpdate(available, command, board = "local") {
+  return board === "shared"
+    ? tr("Kanzo {0} is out. To update the shared board, run {1} on its computer.", available, command)
+    : tr("Kanzo {0} is out. Run {1} to update; the board restarts by itself.", available, command);
 }
 
 async function checkForUpdates() {
@@ -2396,7 +2407,9 @@ async function checkForUpdates() {
   try {
     const status = await api("GET", "/update?now=1", null, "local");
     showUpdate(status);
-    if (status.available) {
+    if (status.available && status.command) {
+      toast(howToUpdate(status.available, status.command));
+    } else if (status.available) {
       if (await ask(tr("Kanzo {0} is out (you have {1}). Download and install it now? The board restarts.", status.available, status.current))) {
         installUpdate(status.available);
       }

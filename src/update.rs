@@ -59,16 +59,7 @@ pub fn newer(version: &str) -> bool {
 
 pub fn install() -> Result<PathBuf, String> {
     let exe = program().map_err(|e| e.to_string())?;
-    // The installer writes to <dir>/bin, so it can only replace a program kept in a bin folder.
-    let dir = match exe.parent() {
-        Some(bin) if bin.file_name().is_some_and(|n| n == "bin") => bin.parent().unwrap_or(bin).to_path_buf(),
-        _ => {
-            return Err(format!(
-                "Kanzo runs from {}, which the installer can't update; reinstall it with the command in the README",
-                exe.display()
-            ));
-        }
-    };
+    let dir = install_dir(&exe)?;
     let ext = if cfg!(windows) { "ps1" } else { "sh" };
     let script = curl(&format!("{}/kanzo-installer.{ext}", releases())).ok_or("cannot download the installer")?;
     // Windows can't replace a running program, but can rename it; see `remove_old_exes`.
@@ -87,6 +78,43 @@ pub fn install() -> Result<PathBuf, String> {
         return Err(format!("the installer failed: {}", last.trim()));
     }
     Ok(exe)
+}
+
+/// The folder the installer writes `bin/kanzo` into: the one this program came from, unless
+/// Homebrew keeps it.
+fn install_dir(exe: &Path) -> Result<PathBuf, String> {
+    if homebrew(exe).is_some() {
+        return Err(HOMEBREW_UPDATES.into());
+    }
+    match exe.parent() {
+        Some(bin) if bin.file_name().is_some_and(|n| n == "bin") => Ok(bin.parent().unwrap_or(bin).to_path_buf()),
+        _ => Err(format!(
+            "Kanzo runs from {}, which the installer can't update; reinstall it with the command in the README",
+            exe.display()
+        )),
+    }
+}
+
+pub const BREW_UPGRADE: &str = "brew upgrade kanzo";
+pub const HOMEBREW_UPDATES: &str = "Kanzo came from Homebrew, which updates it: run brew upgrade kanzo";
+
+/// Homebrew keeps each version in `<prefix>/Cellar/kanzo/<version>/bin`, and upgrades Kanzo
+/// itself. For a program there, the path that follows upgrades: `<prefix>/opt/kanzo/bin/kanzo`,
+/// as the version's folder goes away with the next upgrade.
+fn homebrew(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent().filter(|bin| bin.ends_with("bin"))?;
+    let cellar = bin.parent()?.parent().filter(|formula| formula.ends_with("Cellar/kanzo"))?;
+    Some(cellar.parent()?.parent()?.join("opt/kanzo/bin").join(exe.file_name()?))
+}
+
+/// What updates this Kanzo, when that's not Kanzo itself.
+pub fn updated_by() -> Option<&'static str> {
+    program().ok().and_then(|exe| homebrew(&exe)).map(|_| BREW_UPGRADE)
+}
+
+/// How to run this program again after an upgrade, for a service or a restart.
+pub fn lasting(exe: PathBuf) -> PathBuf {
+    exe.canonicalize().ok().and_then(|real| homebrew(&real)).unwrap_or(exe)
 }
 
 /// Where this program is, past any symlink. On Windows that comes back as `\\?\C:\…`, which
@@ -192,7 +220,7 @@ pub struct Exe {
 #[cfg(unix)]
 impl Exe {
     pub fn current() -> Option<Exe> {
-        let path = std::env::current_exe().ok()?;
+        let path = lasting(std::env::current_exe().ok()?);
         let stamp = stamp(&path)?;
         Some(Exe { path, stamp })
     }
@@ -258,6 +286,40 @@ mod tests {
             std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["kanzo.exe", "kanzo.exe.bak", "kanzo.old", "other.exe.old"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn homebrew_updates_its_own_copy() {
+        let brew = |p: &str| homebrew(Path::new(p)).map(|p| p.display().to_string());
+        assert_eq!(
+            brew("/opt/homebrew/Cellar/kanzo/0.4.3/bin/kanzo").as_deref(),
+            Some("/opt/homebrew/opt/kanzo/bin/kanzo")
+        );
+        assert_eq!(
+            brew("/home/linuxbrew/.linuxbrew/Cellar/kanzo/0.4.3_1/bin/kanzo").as_deref(),
+            Some("/home/linuxbrew/.linuxbrew/opt/kanzo/bin/kanzo")
+        );
+        for elsewhere in
+            ["/Users/a/.cargo/bin/kanzo", "/opt/homebrew/Cellar/other/1.0/bin/kanzo", "/opt/homebrew/bin/kanzo"]
+        {
+            assert_eq!(brew(elsewhere), None, "{elsewhere}");
+        }
+
+        let refused = install_dir(Path::new("/opt/homebrew/Cellar/kanzo/0.4.3/bin/kanzo")).unwrap_err();
+        assert!(refused.contains("run brew upgrade kanzo"), "{refused}");
+        assert_eq!(install_dir(Path::new("/Users/a/.cargo/bin/kanzo")), Ok(PathBuf::from("/Users/a/.cargo")));
+        assert!(install_dir(Path::new("/Users/a/Downloads/kanzo")).is_err());
+
+        // A service and a restart run the link Homebrew moves to each new version.
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("Cellar/kanzo/0.4.3/bin/kanzo");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        assert_eq!(lasting(exe), real.join("opt/kanzo/bin/kanzo"));
+        let cargo = tmp.path().join("kanzo");
+        assert_eq!(lasting(cargo.clone()), cargo);
     }
 
     #[test]
