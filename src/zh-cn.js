@@ -220,6 +220,8 @@ const ZH_CN = {
   "Kanzo {0} is out (you have {1}). Download and install it now? The board restarts.":
     "Kanzo {0} 已发布（当前为 {1}）。现在下载并安装吗？看板会重启。",
   "Kanzo is up to date ({0})": "Kanzo 已是最新版本（{0}）",
+  "Kanzo {0} is out. Run {1} to update; the board restarts by itself.": "Kanzo {0} 已发布。运行 {1} 即可更新，看板会自动重启。",
+  "Kanzo {0} is out. To update the shared board, run {1} on its computer.": "Kanzo {0} 已发布。要更新共享看板，请在那台电脑上运行 {1}。",
   "Can't reach GitHub to check for updates": "连不上 GitHub，无法检查更新",
   "Updating…": "正在更新…",
   "Restart Kanzo to finish": "重启 Kanzo 完成更新",

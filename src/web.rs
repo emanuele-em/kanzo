@@ -1044,7 +1044,9 @@ async fn update_status(Query(q): Query<UpdateQuery>) -> Response {
     let now = q.now.is_some();
     let latest = blocking(move || update::latest(now)).await.ok().flatten();
     let available = latest.clone().filter(|v| update::newer(v));
-    Json(json!({ "current": update::CURRENT, "latest": latest, "available": available })).into_response()
+    let command = update::updated_by();
+    Json(json!({ "current": update::CURRENT, "latest": latest, "available": available, "command": command }))
+        .into_response()
 }
 
 async fn update_now(State(home): Shared) -> Reply {

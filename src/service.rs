@@ -10,7 +10,7 @@ const UNIT: &str = "kanzo.service";
 const TASK: &str = "Kanzo";
 
 pub fn install(home: &Home) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot find the kanzo program")?;
+    let exe = crate::update::lasting(std::env::current_exe().context("cannot find the kanzo program")?);
     if cfg!(target_os = "macos") {
         install_launchd(home, &exe)
     } else if cfg!(target_os = "linux") {

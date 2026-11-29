@@ -183,6 +183,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn update_kanzo() -> anyhow::Result<()> {
+    if update::updated_by().is_some() {
+        anyhow::bail!(update::HOMEBREW_UPDATES);
+    }
     let Some(latest) = update::latest(true) else {
         anyhow::bail!("can't reach GitHub to check for updates");
     };
