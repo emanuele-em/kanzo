@@ -13,6 +13,10 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 const RELEASES: &str = "https://github.com/emanuele-em/kanzo/releases/latest/download";
 
+/// A Kanzo from Homebrew asks Homebrew: a release reaches it hours later, once its tests pass,
+/// and until then `brew upgrade kanzo` has nothing to install.
+const HOMEBREW_FORMULA: &str = "https://formulae.brew.sh/api/formula/kanzo.json";
+
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[cfg(not(unix))]
@@ -37,13 +41,21 @@ pub fn latest(now: bool) -> Option<String> {
     {
         return version.clone();
     }
-    let version = curl(&format!("{}/dist-manifest.json", releases())).and_then(|body| {
-        let manifest: serde_json::Value = serde_json::from_slice(&body).ok()?;
-        let release = manifest["releases"].as_array()?.iter().find(|r| r["app_name"] == "kanzo")?;
-        release["app_version"].as_str().map(String::from)
-    });
+    let version = match updated_by() {
+        Some(_) => curl(HOMEBREW_FORMULA).and_then(|body| homebrew_version(&body)),
+        None => curl(&format!("{}/dist-manifest.json", releases())).and_then(|body| {
+            let manifest: serde_json::Value = serde_json::from_slice(&body).ok()?;
+            let release = manifest["releases"].as_array()?.iter().find(|r| r["app_name"] == "kanzo")?;
+            release["app_version"].as_str().map(String::from)
+        }),
+    };
     *cached = Some((Instant::now(), version.clone()));
     version
+}
+
+fn homebrew_version(formula: &[u8]) -> Option<String> {
+    let formula: serde_json::Value = serde_json::from_slice(formula).ok()?;
+    formula["versions"]["stable"].as_str().map(String::from)
 }
 
 /// Tests answer from this instead of asking GitHub.
@@ -305,6 +317,10 @@ mod tests {
         {
             assert_eq!(brew(elsewhere), None, "{elsewhere}");
         }
+
+        let formula = br#"{"name":"kanzo","versions":{"stable":"0.4.4","head":"HEAD","bottle":true},"revision":1}"#;
+        assert_eq!(homebrew_version(formula).as_deref(), Some("0.4.4"), "the version brew upgrade installs");
+        assert_eq!(homebrew_version(b"<html>Not Found</html>"), None);
 
         let refused = install_dir(Path::new("/opt/homebrew/Cellar/kanzo/0.4.3/bin/kanzo")).unwrap_err();
         assert!(refused.contains("run brew upgrade kanzo"), "{refused}");
