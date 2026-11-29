@@ -1996,19 +1996,25 @@ function fromBase64Url(text) {
 }
 
 // Registers the worker, and this browser with Kanzo. Again on every load while they're on, so
-// Kanzo learns it back if push.json was lost, and a new key gets a new subscription.
+// Kanzo learns it back if push.json was lost, and a new key or a subscription its push service
+// refused gets a new subscription.
 async function subscribe() {
   const worker = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;
   const key = fromBase64Url((await api("GET", "/push", null, "local")).key);
+  const options = { userVisibleOnly: true, applicationServerKey: key };
+  const tell = (sub) => api("POST", "/push", { endpoint: sub.endpoint, lang: LANG }, "local");
   let sub = await worker.pushManager.getSubscription();
   const had = new Uint8Array(sub?.options?.applicationServerKey || []);
   if (sub && (had.length !== key.length || had.some((b, i) => b !== key[i]))) {
     await sub.unsubscribe();
     sub = null;
   }
-  if (!sub) sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  await api("POST", "/push", { endpoint: sub.endpoint, lang: LANG }, "local");
+  if (!sub) sub = await worker.pushManager.subscribe(options);
+  if ((await tell(sub)).renew) {
+    await sub.unsubscribe();
+    await tell(await worker.pushManager.subscribe(options));
+  }
 }
 
 async function unsubscribe() {

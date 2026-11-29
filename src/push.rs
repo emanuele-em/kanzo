@@ -54,6 +54,10 @@ struct Saved {
     key: Option<String>,
     #[serde(default)]
     browsers: Vec<Browser>,
+    /// Endpoints their push service refused, the latest last. A page that signs one up again
+    /// is told to make a new subscription: this one would only be refused again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,8 +145,8 @@ impl Push {
     }
 
     /// Adds a browser, or updates its language. A page says it on every load: unchanged, the
-    /// file isn't written.
-    pub fn add(&self, mut browser: Browser) -> store::Result<()> {
+    /// file isn't written. False, adding nothing, for an endpoint its push service refused.
+    pub fn add(&self, mut browser: Browser) -> store::Result<bool> {
         if !browser.endpoint.starts_with("https://") || browser.endpoint.len() > 2048 {
             return Err(Error::Invalid("a push endpoint is an https URL".into()));
         }
@@ -150,8 +154,11 @@ impl Push {
             browser.lang = LANGS[0].into();
         }
         let mut saved = lock(&self.saved);
+        if saved.gone.contains(&browser.endpoint) {
+            return Ok(false);
+        }
         if saved.browsers.last() == Some(&browser) {
-            return Ok(());
+            return Ok(true);
         }
         let mut next = saved.clone();
         next.browsers.retain(|b| b.endpoint != browser.endpoint);
@@ -160,10 +167,20 @@ impl Push {
         next.browsers.drain(..extra);
         self.save(&next)?;
         *saved = next;
-        Ok(())
+        Ok(true)
     }
 
+    /// The browser turned notifications off.
     pub fn remove(&self, endpoint: &str) -> store::Result<()> {
+        self.discard(endpoint, false)
+    }
+
+    /// Its push service no longer knows the browser, so the browser must subscribe again.
+    fn refused(&self, endpoint: &str) -> store::Result<()> {
+        self.discard(endpoint, true)
+    }
+
+    fn discard(&self, endpoint: &str, refused: bool) -> store::Result<()> {
         lock(&self.pending).remove(endpoint);
         let mut saved = lock(&self.saved);
         if !saved.browsers.iter().any(|b| b.endpoint == endpoint) {
@@ -171,6 +188,11 @@ impl Push {
         }
         let mut next = saved.clone();
         next.browsers.retain(|b| b.endpoint != endpoint);
+        if refused {
+            next.gone.push(endpoint.into());
+            let extra = next.gone.len().saturating_sub(BROWSERS_MAX);
+            next.gone.drain(..extra);
+        }
         self.save(&next)?;
         *saved = next;
         Ok(())
@@ -209,7 +231,8 @@ impl Push {
             let push = self.clone();
             std::thread::spawn(move || match send(&curl_args(&b.endpoint, &auth)) {
                 Ok(code) if forget(code) => {
-                    let _ = push.remove(&b.endpoint);
+                    push.warn(&b.endpoint, &format!("HTTP {code}; it subscribes again when it next opens the board"));
+                    let _ = push.refused(&b.endpoint);
                 }
                 Ok(code) if !(200..300).contains(&code) => push.warn(&b.endpoint, &format!("HTTP {code}")),
                 Ok(_) => {}
@@ -523,6 +546,29 @@ mod tests {
         }
         let kept: Vec<String> = lock(&again.saved).browsers.iter().map(|b| b.endpoint.clone()).collect();
         assert_eq!((kept.len(), kept[0].as_str()), (BROWSERS_MAX, "https://push.example/5"));
+    }
+
+    #[test]
+    fn a_subscription_its_push_service_refused_is_renewed() {
+        let (tmp, push) = push();
+        assert!(push.add(browser("https://push.example/a")).unwrap());
+        push.refused("https://push.example/a").unwrap();
+        assert!(push.is_empty());
+
+        // Even after a restart, the page that sends it again is told to make a new one.
+        let again = Push::load(&Home::open(tmp.path().to_path_buf()).unwrap());
+        assert!(!again.add(browser("https://push.example/a")).unwrap());
+        assert!(again.is_empty());
+        assert!(again.add(browser("https://push.example/b")).unwrap(), "its new one");
+        again.remove("https://push.example/b").unwrap();
+        assert!(again.add(browser("https://push.example/b")).unwrap(), "turned off is not refused");
+
+        for i in 0..15 {
+            again.add(browser(&format!("https://push.example/{i}"))).unwrap();
+            again.refused(&format!("https://push.example/{i}")).unwrap();
+        }
+        let gone = lock(&again.saved).gone.clone();
+        assert_eq!((gone.len(), gone[0].as_str()), (BROWSERS_MAX, "https://push.example/5"), "the latest ten");
     }
 
     #[test]
