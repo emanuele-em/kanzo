@@ -18,7 +18,7 @@
 > [!NOTE]
 > Bu, topluluk tarafından yapılmış bir çeviridir. En güncel bilgi için [İngilizce README](README.md)'ye bakın.
 
-Kanzo, tarayıcında çalışan bir kanban panosuyla bir MCP sunucusunu tek bir 4,7 MB'lık programda birleştirir; böylece sen ve kodlama ajanların aynı görevler üzerinde çalışırsınız: tek bir bilgisayarda ya da hepsinin paylaştığı tek bir panoda. Hesap yok, sunucu yok, kurulum yok: `kanzo` komutunu çalıştır, çalışır.
+Kanzo, tarayıcında çalışan bir kanban panosuyla bir MCP sunucusunu tek bir 5,0 MB'lık programda birleştirir; böylece sen ve kodlama ajanların aynı görevler üzerinde çalışırsınız: tek bir bilgisayarda ya da hepsinin paylaştığı tek bir panoda. Hesap yok, sunucu yok, kurulum yok: `kanzo` komutunu çalıştır, çalışır.
 
 Hiçbir dosyayı elle düzenlemezsin. Her şey şu üç yerden birinde yapılır:
 
@@ -321,7 +321,7 @@ Panodaki ayarlar:
 
 | | |
 | --- | --- |
-| Program | 4,7 MB, SQLite dahil |
+| Program | 5,0 MB, SQLite dahil |
 | Bellek | boştayken 5 MB, 3.000 görevle 12 MB |
 | Başlama | 3 ms |
 | 3.000 görevlik pano | tarayıcıda 17 ms'de yüklenir |

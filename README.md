@@ -15,7 +15,7 @@
   English | <a href="README.zh.md">简体中文</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.ja.md">日本語</a>
 </p>
 
-Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
+Kanzo is a kanban board in your browser and an MCP server in one 5.0 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
 You never edit a file. Everything is done in one of three places:
 
@@ -318,7 +318,7 @@ Settings on the board:
 
 | | |
 | --- | --- |
-| Program | 4.7 MB, SQLite included |
+| Program | 5.0 MB, SQLite included |
 | Memory | 5 MB idle, 12 MB with 3,000 tasks |
 | Start | 3 ms |
 | Board of 3,000 tasks | 17 ms to load in the browser |
