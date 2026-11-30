@@ -47,6 +47,12 @@ Both add Kanzo to your `PATH`, for terminals you open from then on. To use it in
 
 Or download the Windows zip from the [latest release](https://github.com/emanuele-em/kanzo/releases/latest) and put `kanzo.exe` in a folder named `bin` on your `PATH`, like `%USERPROFILE%\.cargo\bin`: the board updates itself only there.
 
+On macOS and Linux, Homebrew installs it too, and `brew upgrade kanzo` updates it:
+
+```sh
+brew install kanzo
+```
+
 Every release is signed by GitHub: check a download with `gh attestation verify <file> --repo emanuele-em/kanzo`. Or with Cargo:
 
 ```sh
