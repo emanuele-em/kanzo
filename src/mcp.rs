@@ -116,7 +116,20 @@ impl Ctx {
                 return Ok(p);
             }
         }
-        let known: Vec<String> = store.list_projects()?.into_iter().map(|p| p.slug).collect();
+        let all = store.list_projects()?;
+        let known: Vec<_> = all.iter().filter(|p| !p.out_of_sight()).map(|p| p.slug.as_str()).collect();
+        // No project is linked to this repo, or it would be found above, even archived.
+        if known.is_empty() && !all.is_empty() {
+            // A new project gets this repo, so the next call finds it.
+            let create = match self.repos.first() {
+                Some(repo) => format!("create one with create_project and repo \"{repo}\""),
+                None => "create one with create_project".to_string(),
+            };
+            return Err(Error::NotFound(format!(
+                "Cannot tell the project: {}. Pass `project` with the slug of one you know, or {create}.",
+                store::ALL_ARCHIVED
+            )));
+        }
         let known = known.join(", ");
         let msg = match (self.cwd.as_ref().map(|c| c.display()), self.repos.first(), known.is_empty()) {
             (_, None, true) => NO_PROJECTS.to_string(),
@@ -387,9 +400,13 @@ impl Kanzo {
                 if projects.is_empty() {
                     return Ok(NO_PROJECTS.into());
                 }
+                // Over all projects, so an archived one that this repo is linked to is not skipped
+                // for another that is: the row is marked only if that project is shown.
                 let here = projects.iter().find(|p| p.repos.iter().any(|r| ctx.repos.contains(r)));
+                // Archived projects with no open task are for the user; their slug still works.
+                let (archived, shown): (Vec<_>, Vec<_>) = projects.iter().partition(|p| p.out_of_sight());
                 let mut out = String::new();
-                for p in &projects {
+                for p in &shown {
                     out.push_str(&p.slug);
                     if p.name != p.slug {
                         let _ = write!(out, " \"{}\"", p.name);
@@ -402,6 +419,9 @@ impl Kanzo {
                         out.push_str(" <- current repo");
                     }
                     out.push('\n');
+                }
+                if !archived.is_empty() {
+                    let _ = writeln!(out, "(+{} archived)", archived.len());
                 }
                 out.pop();
                 Ok(out)
@@ -1227,5 +1247,27 @@ mod tests {
         assert_eq!(ctx.remote("Acme/API"), "git@gitlab.com:acme/api.git");
         assert_eq!(ctx.remote("https://git.example.com/acme/api"), "https://git.example.com/acme/api");
         assert_eq!(ctx.remote("me/web"), "me/web");
+    }
+
+    #[test]
+    fn when_every_project_is_archived_the_hint_still_names_this_repo() {
+        let (_dir, home, task) = board();
+        let store = home.store().unwrap();
+        store.move_task(task.id, "done", None).unwrap();
+        for p in store.list_projects().unwrap() {
+            store.set_project_archived(&p.slug, true).unwrap();
+        }
+        let images = home.images();
+        let ctx = Ctx {
+            home,
+            cwd: None,
+            repos: vec!["me/new".into()],
+            remotes: Vec::new(),
+            images,
+            host: Default::default(),
+        };
+        let hint = ctx.project(&store, None).unwrap_err().to_string();
+        assert!(hint.contains(store::ALL_ARCHIVED), "{hint}");
+        assert!(hint.contains("create_project and repo \"me/new\""), "{hint}");
     }
 }
