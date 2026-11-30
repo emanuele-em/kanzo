@@ -416,9 +416,7 @@ impl Kanzo {
                     out.push('\n');
                 }
                 if !archived.is_empty() {
-                    let n = archived.len();
-                    let projects = if n == 1 { "project" } else { "projects" };
-                    let _ = writeln!(out, "({n} archived {projects} not shown)");
+                    let _ = writeln!(out, "(+{} archived)", archived.len());
                 }
                 out.pop();
                 Ok(out)
