@@ -240,6 +240,11 @@ function projectsOf(board) {
   return (board === state.on ? state.board?.projects : state.other?.projects) || [];
 }
 
+// The rule of Project::out_of_sight in store.rs: archived, with no open task.
+function outOfSight(p) {
+  return p.archived_at && !p.open;
+}
+
 function statusStep(status) {
   const { statuses } = state.board;
   const i = statuses.indexOf(status);
@@ -437,6 +442,8 @@ function setProject(slug, board = state.on) {
   if (board === "shared" && !state.joined) board = "local";
   if (board !== state.on) {
     if (state.task) closeTask();
+    // A project's menu acts on the board on screen, so it can't outlive it.
+    if ($(".nav .menu-open")) closeMenu();
     // The board on screen becomes the other one in the sidebar, until each reloads.
     state.other = state.board && { projects: state.board.projects, changes: state.changes };
     state.on = board;
@@ -497,8 +504,6 @@ function renderNav() {
     el("button", { class: "more", title: tr("More"), "aria-label": tr("More for {0}", p.name), "aria-haspopup": "menu",
                    onclick: (e) => toggleProjectMenu(p, e.currentTarget) }, icon("more")));
   const all = (board, projects) => link(board, "all", tr("All projects"), projects.reduce((n, p) => n + p.open, 0), icon("board"));
-  // The rule of Project::out_of_sight in store.rs: archived, with no open task.
-  const outOfSight = (p) => p.archived_at && !p.open;
   // An Archived group is closed on each page load; a redraw keeps it as the user left it.
   const opened = new Set([...$("#nav").querySelectorAll("details.archived[open]")].map((d) => d.dataset.board));
   // A board's projects, then its Archived group if some are out of sight.
@@ -563,9 +568,10 @@ function toggleProjectMenu(p, button) {
   };
   drawRepos(p.repos);
   const rename = el("button", { onclick: () => startRename(p) }, icon("rename"), tr("Rename"));
-  // Archive only a project with no open task; Restore any archived project.
+  // Archive only a project with no open task; Restore any archived project. A board without
+  // archiving, like a shared one on an older Kanzo, sends no archived_at.
   const archived = Boolean(p.archived_at);
-  const archive = (archived || !p.open) && el("button", { onclick: () => { closeMenu(); setArchived(p.slug, !archived); } },
+  const archive = "archived_at" in p && (archived || !p.open) && el("button", { onclick: () => { closeMenu(); setArchived(p.slug, !archived); } },
     icon(archived ? "restore" : "archive"), archived ? tr("Restore") : tr("Archive"));
   const remove = el("button", { class: "danger", onclick: () => { closeMenu(); deleteProject(p); } },
     icon("trash"), tr("Delete project"));
@@ -1929,7 +1935,8 @@ document.addEventListener("keydown", (e) => {
   }
   // Only in the installed app: in a browser tab, these keys belong to the browser.
   if (/^\d$/.test(e.key) && (e.metaKey || e.ctrlKey) && state.board && matchMedia("(display-mode: standalone)").matches) {
-    const { projects } = state.board;
+    // The numbers count the sidebar's rows, so the Archived group's projects have none.
+    const projects = state.board.projects.filter((p) => !outOfSight(p));
     const slug = e.key === "0" ? "all" : projects[e.key === "9" ? projects.length - 1 : e.key - 1]?.slug;
     e.preventDefault();
     if (slug) setProject(slug);
