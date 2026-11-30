@@ -133,6 +133,10 @@ const MIGRATIONS: &[&str] = &[
      END;",
     // When the user archived the project; NULL for a project in use.
     "ALTER TABLE projects ADD COLUMN archived_at TEXT;",
+    // A project's open and total task counts come from the index alone, without reading
+    // every task. It still finds a project's tasks, as the index it replaces did.
+    "DROP INDEX tasks_by_project;
+     CREATE INDEX tasks_by_project_status ON tasks(project_id, status);",
 ];
 
 const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -2533,6 +2537,22 @@ mod tests {
         s.set_project_archived("old", true).unwrap();
         let archived = s.find_project("nope").unwrap_err().to_string();
         assert_eq!(archived, "no project \"nope\" (every project is archived, so none is listed)");
+    }
+
+    #[test]
+    fn task_counts_read_only_the_index() {
+        let (_dir, s) = store();
+        let plan: Vec<String> = s
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", Store::PROJECT_SELECT))
+            .unwrap()
+            .query_map([DONE], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let tasks: Vec<_> = plan.iter().filter(|d| d.starts_with("SEARCH t ")).collect();
+        assert_eq!(tasks.len(), 2, "{plan:?}");
+        assert!(tasks.iter().all(|d| d.contains("COVERING INDEX tasks_by_project_status")), "{plan:?}");
     }
 
     #[test]
