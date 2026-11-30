@@ -75,6 +75,10 @@ aside {
 .nav a .count { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .nav .label { color: var(--faint); padding: 18px 10px 6px; }
 .nav .item { position: relative; }
+/* The Archived group: archived projects with no open task, under a heading like the label above. */
+.nav summary { color: var(--faint); padding: 18px 10px 6px; cursor: pointer; }
+.nav summary:hover, .nav summary:focus-visible { color: var(--text); }
+.nav details .item { margin-top: 2px; }
 /* A joined board's sidebar: this computer's projects, then the shared board's. */
 .nav .board-label { display: flex; align-items: center; gap: 6px; padding-top: 10px; font-size: 12px; }
 .nav .board-label .icon svg { width: 14px; height: 14px; }
@@ -549,6 +553,12 @@ label.setting { cursor: pointer; }
   .nav { flex-direction: row; overflow-x: auto; }
   .nav a { width: auto; }
   .nav .label { display: none; }
+  /* The Archived group goes on along the row: its heading, then its projects once open.
+     A browser that cannot lay out details as flex stacks the open group's projects. */
+  .nav details { display: flex; gap: 2px; }
+  .nav details[open]::details-content { display: flex; gap: 2px; }
+  .nav summary { padding: 8px 10px; white-space: nowrap; }
+  .nav details .item { margin-top: 0; }
   .nav .board-sep { width: 1px; height: auto; margin: 6px 4px; }
   /* Only the section's icon, so the two boards' All projects still tell apart. */
   .nav .board-label { display: flex; padding: 0 2px 0 6px; color: var(--muted); }
@@ -573,6 +583,7 @@ html:not(.ready) aside { visibility: hidden; }
   .rail .brand .ghost { margin: 0; }
   .rail .nav .name, .rail .nav .count, .rail .nav .item .more, .rail .nav .label { display: none; }
   .rail .nav .board-sep { margin: 8px 6px; }
+  .rail .nav summary { text-align: center; }
 }
 </style>
 </head>

@@ -179,6 +179,8 @@ const ICONS = {
   waits: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
   news: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.2 6.1-.7z"/>',
   comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+  restore: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
   share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
 };
 
@@ -486,20 +488,34 @@ function renderNav() {
       el("span", { class: "name" }, name),
       el("span", { class: "count" }, String(count)));
   // The board on screen's projects can be changed from here; the other's once it is on screen.
-  const item = (board) => (p) => renaming && renaming.slug === p.slug && board === state.on
+  // One in the Archived group keeps its menu, for Restore, but is not dragged: the group has no order.
+  const item = (board, archived) => (p) => renaming && renaming.slug === p.slug && board === state.on
     ? el("div", { class: "item renaming" }, icon("folder", projectColor(p.slug, board)), renaming.input)
     : board !== state.on ? el("div", { class: "item" }, link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))))
-    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: "true", "data-slug": p.slug },
+    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
     link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))),
     el("button", { class: "more", title: tr("More"), "aria-label": tr("More for {0}", p.name), "aria-haspopup": "menu",
                    onclick: (e) => toggleProjectMenu(p, e.currentTarget) }, icon("more")));
   const all = (board, projects) => link(board, "all", tr("All projects"), projects.reduce((n, p) => n + p.open, 0), icon("board"));
+  // The rule of Project::out_of_sight in store.rs: archived, with no open task.
+  const outOfSight = (p) => p.archived_at && !p.open;
+  // An Archived group is closed on each page load; a redraw keeps it as the user left it.
+  const opened = new Set([...$("#nav").querySelectorAll("details.archived[open]")].map((d) => d.dataset.board));
+  // A board's projects, then its Archived group if some are out of sight.
+  const list = (board, projects) => {
+    const archived = projects.filter(outOfSight);
+    return [
+      ...projects.filter((p) => !outOfSight(p)).map(item(board)),
+      ...(archived.length ? [el("details", { class: "archived", "data-board": board, open: opened.has(board) },
+        el("summary", { title: tr("Archived") }, el("span", { class: "name" }, tr("Archived"))), ...archived.map(item(board, true)))] : []),
+    ];
+  };
   if (!state.joined) {
     const { projects } = state.board;
     $("#nav").replaceChildren(
       all("local", projects),
-      ...(projects.length ? [el("div", { class: "label" }, tr("Projects"))] : []),
-      ...projects.map(item("local")),
+      ...(projects.some((p) => !outOfSight(p)) ? [el("div", { class: "label" }, tr("Projects"))] : []),
+      ...list("local", projects),
     );
     return;
   }
@@ -508,13 +524,13 @@ function renderNav() {
   $("#nav").replaceChildren(
     el("div", { class: "label board-label", title: tr("This computer") }, icon("laptop"), el("span", { class: "board-name" }, tr("This computer"))),
     all("local", local),
-    ...local.map(item("local")),
+    ...list("local", local),
     el("div", { class: "board-sep" }),
     el("div", { class: "label board-label", title: tr("Shared by {0}", host) }, icon("share"),
       el("span", { class: "board-name" }, tr("Shared · {0}", host)),
       state.sharedDown ? el("span", { class: "down" }, tr("unreachable")) : null),
     all("shared", shared),
-    ...shared.map(item("shared")),
+    ...list("shared", shared),
   );
 }
 
@@ -547,11 +563,15 @@ function toggleProjectMenu(p, button) {
   };
   drawRepos(p.repos);
   const rename = el("button", { onclick: () => startRename(p) }, icon("rename"), tr("Rename"));
+  // Archive only a project with no open task; Restore any archived project.
+  const archived = Boolean(p.archived_at);
+  const archive = (archived || !p.open) && el("button", { onclick: () => { closeMenu(); setArchived(p.slug, !archived); } },
+    icon(archived ? "restore" : "archive"), archived ? tr("Restore") : tr("Archive"));
   const remove = el("button", { class: "danger", onclick: () => { closeMenu(); deleteProject(p); } },
     icon("trash"), tr("Delete project"));
   const menu = el("div", { class: "menu", role: "menu", tabindex: "-1" },
     el("div", { class: "label" }, tr("Color")), swatches, el("div", { class: "label" }, tr("Repos")), repos,
-    el("div", { class: "sep" }), rename, remove);
+    el("div", { class: "sep" }), rename, archive, remove);
   document.body.append(menu);
   const r = button.getBoundingClientRect();
   const below = r.bottom + 4 + menu.offsetHeight <= innerHeight;
@@ -564,8 +584,12 @@ function toggleProjectMenu(p, button) {
 let renaming = null;
 let movingProject = null;
 const projectLine = el("div", { class: "drop-line" });
-const projectAfter = (y) => [...$("#nav").querySelectorAll("[data-slug]")]
-  .find((i) => { const r = i.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+// Past the last project, the line goes right under it: an Archived group or the other board comes next.
+const projectAfter = (y) => {
+  const items = [...$("#nav").querySelectorAll("[data-slug]")];
+  return items.find((i) => { const r = i.getBoundingClientRect(); return y < r.top + r.height / 2; })
+    || items[items.length - 1]?.nextSibling || null;
+};
 
 $("#nav").addEventListener("dragstart", (e) => {
   // Or it's text dragged out of the field renaming a project.
@@ -630,6 +654,14 @@ async function changeRepo(slug, method, repo) {
 async function pickColor(slug, color) {
   try {
     await api("PATCH", `/projects/${encodeURIComponent(slug)}`, { color });
+    await loadBoard();
+  } catch (err) { toast(err.message); }
+}
+
+// The selected project stays selected when it goes into the Archived group.
+async function setArchived(slug, archived) {
+  try {
+    await api("PATCH", `/projects/${encodeURIComponent(slug)}`, { archived });
     await loadBoard();
   } catch (err) { toast(err.message); }
 }
