@@ -90,7 +90,7 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 - **Bağlantılar:** göreve bir URL ver (örneğin pull request'i) ve kartından aç. Ajanlar bunu `url` ile ayarlar.
 - **Dosyalar:** bir açıklamada ya da yorumda `[ad](file:///yol)` editöründe açılır.
 - **Görev paneli:** boyutunu değiştirmek için sol kenarını sürükle ya da bütün pencereye genişlet. Varsayılana döndürmek için kenara çift tıkla.
-- **Kenar çubuğu:** aramanın yanındaki panel düğmesi onu simgelerine kadar daraltır. Listeyi yeniden sıralamak için bir projeyi sürükle; paylaşılan panoda bu herkes için geçerli olur.
+- **Kenar çubuğu:** aramanın yanındaki panel düğmesi onu simgelerine kadar daraltır. Listeyi yeniden sıralamak için bir projeyi sürükle; paylaşılan panoda bu herkes için geçerli olur. Açık görevi olmayan bir projeyi **⋯** menüsünden arşivleyebilirsin (**Archive**): diğerlerinin altındaki katlanmış **Archived** grubuna geçer ve görevlerini korur; yeniden açık bir görevi olana kadar ajanların `list_projects` listesinde görünmez. **Restore** onu geri getirir.
 - **Uygulama:** Chrome ya da Edge'de kenar çubuğunun altındaki **Install app** panoyu ayrı bir uygulama yapar. `⌘1`–`⌘8` bir proje seçer, `⌘9` sonuncusunu, `⌘0` hepsini. macOS'ta bundan sonra `kanzo`, varsayılan portta, sekme yerine bu uygulamayı açar.
 - **Güncellemeler:** yeni sürüm çıktığında kenar çubuğu bunu önerir. Tek tıkla kurulur.
 
