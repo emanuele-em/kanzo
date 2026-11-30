@@ -116,8 +116,15 @@ impl Ctx {
                 return Ok(p);
             }
         }
-        let known: Vec<String> =
-            store.list_projects()?.into_iter().filter(|p| !p.out_of_sight()).map(|p| p.slug).collect();
+        let all = store.list_projects()?;
+        let known: Vec<_> = all.iter().filter(|p| !p.out_of_sight()).map(|p| p.slug.as_str()).collect();
+        // No project is linked to this repo, or it would be found above, even archived.
+        if known.is_empty() && !all.is_empty() {
+            return Err(Error::NotFound(format!(
+                "Cannot tell the project: {}. Pass `project` with the slug of one you know, or create one with create_project.",
+                store::ALL_ARCHIVED
+            )));
+        }
         let known = known.join(", ");
         let msg = match (self.cwd.as_ref().map(|c| c.display()), self.repos.first(), known.is_empty()) {
             (_, None, true) => NO_PROJECTS.to_string(),
@@ -388,9 +395,11 @@ impl Kanzo {
                 if projects.is_empty() {
                     return Ok(NO_PROJECTS.into());
                 }
+                // Over all projects, so an archived one that this repo is linked to is not skipped
+                // for another that is: the row is marked only if that project is shown.
+                let here = projects.iter().find(|p| p.repos.iter().any(|r| ctx.repos.contains(r)));
                 // Archived projects with no open task are for the user; their slug still works.
                 let (archived, shown): (Vec<_>, Vec<_>) = projects.iter().partition(|p| p.out_of_sight());
-                let here = shown.iter().find(|p| p.repos.iter().any(|r| ctx.repos.contains(r)));
                 let mut out = String::new();
                 for p in &shown {
                     out.push_str(&p.slug);

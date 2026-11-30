@@ -139,6 +139,9 @@ const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "t
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
+/// What a lookup error says when projects exist but none is in sight, so it names no slug.
+pub const ALL_ARCHIVED: &str = "every project is archived, so none is listed";
+
 #[derive(Debug)]
 pub enum Error {
     NotFound(String),
@@ -665,12 +668,13 @@ impl Store {
         };
         found.ok_or_else(|| {
             let known = self.list_projects().unwrap_or_default();
-            // When every project is archived, this says there are none; create_project still works.
             let names: Vec<_> = known.iter().filter(|p| !p.out_of_sight()).map(|p| p.slug.as_str()).collect();
-            let hint = if names.is_empty() {
+            let hint = if !names.is_empty() {
+                format!("projects: {}", names.join(", "))
+            } else if known.is_empty() {
                 "there are no projects yet".to_string()
             } else {
-                format!("projects: {}", names.join(", "))
+                ALL_ARCHIVED.to_string()
             };
             Error::NotFound(format!("no project {name:?} ({hint})"))
         })
@@ -2514,6 +2518,17 @@ mod tests {
         assert_eq!(s.list_projects().unwrap().len(), 3, "the store lists them all");
         let hint = s.find_project("nope").unwrap_err().to_string();
         assert_eq!(hint, "no project \"nope\" (projects: busy)");
+    }
+
+    #[test]
+    fn the_hint_tells_an_empty_board_from_one_where_every_project_is_archived() {
+        let (_dir, s) = store();
+        let empty = s.find_project("nope").unwrap_err().to_string();
+        assert_eq!(empty, "no project \"nope\" (there are no projects yet)");
+        s.create_project("old", "", None).unwrap();
+        s.set_project_archived("old", true).unwrap();
+        let archived = s.find_project("nope").unwrap_err().to_string();
+        assert_eq!(archived, "no project \"nope\" (every project is archived, so none is listed)");
     }
 
     #[test]

@@ -23,9 +23,18 @@ struct Board {
 
 #[derive(Serialize)]
 struct ProjectOut {
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "without_archived_at")]
     project: Project,
     tasks: Vec<TaskOut>,
+}
+
+/// The export keeps the keys it had before projects could be archived; only the board needs `archived_at`.
+fn without_archived_at<S: serde::Serializer>(project: &Project, s: S) -> Result<S::Ok, S::Error> {
+    let mut json = serde_json::to_value(project).map_err(serde::ser::Error::custom)?;
+    if let Some(keys) = json.as_object_mut() {
+        keys.remove("archived_at");
+    }
+    json.serialize(s)
 }
 
 #[derive(Serialize)]
@@ -284,5 +293,29 @@ mod tests {
         std::fs::write(home.dir.join("network"), "share\n").unwrap();
         export(&home, Format::Json, None, Some(&out)).unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().contains("\"slug\": \"local\""));
+    }
+
+    #[test]
+    fn an_exported_project_has_no_archived_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        let store = home.store().unwrap();
+        store.create_project("api", "", None).unwrap();
+        store.create_project("old", "", None).unwrap();
+        store.set_project_archived("old", true).unwrap();
+
+        // The keys the export had before projects could be archived, and the tasks.
+        let keys = ["color", "created_at", "id", "name", "open", "repo_urls", "repos", "slug", "tasks", "total"];
+        for board in [
+            collect(&store, None, Path::new("/k/images")).unwrap(),
+            collect(&store, Some("old"), Path::new("/k/images")).unwrap(),
+        ] {
+            let json = serde_json::to_value(&board).unwrap();
+            for project in json["projects"].as_array().unwrap() {
+                let mut found: Vec<_> = project.as_object().unwrap().keys().map(String::as_str).collect();
+                found.sort_unstable();
+                assert_eq!(found, keys, "{project}");
+            }
+        }
     }
 }
