@@ -120,8 +120,13 @@ impl Ctx {
         let known: Vec<_> = all.iter().filter(|p| !p.out_of_sight()).map(|p| p.slug.as_str()).collect();
         // No project is linked to this repo, or it would be found above, even archived.
         if known.is_empty() && !all.is_empty() {
+            // A new project gets this repo, so the next call finds it.
+            let create = match self.repos.first() {
+                Some(repo) => format!("create one with create_project and repo \"{repo}\""),
+                None => "create one with create_project".to_string(),
+            };
             return Err(Error::NotFound(format!(
-                "Cannot tell the project: {}. Pass `project` with the slug of one you know, or create one with create_project.",
+                "Cannot tell the project: {}. Pass `project` with the slug of one you know, or {create}.",
                 store::ALL_ARCHIVED
             )));
         }
@@ -1242,5 +1247,27 @@ mod tests {
         assert_eq!(ctx.remote("Acme/API"), "git@gitlab.com:acme/api.git");
         assert_eq!(ctx.remote("https://git.example.com/acme/api"), "https://git.example.com/acme/api");
         assert_eq!(ctx.remote("me/web"), "me/web");
+    }
+
+    #[test]
+    fn when_every_project_is_archived_the_hint_still_names_this_repo() {
+        let (_dir, home, task) = board();
+        let store = home.store().unwrap();
+        store.move_task(task.id, "done", None).unwrap();
+        for p in store.list_projects().unwrap() {
+            store.set_project_archived(&p.slug, true).unwrap();
+        }
+        let images = home.images();
+        let ctx = Ctx {
+            home,
+            cwd: None,
+            repos: vec!["me/new".into()],
+            remotes: Vec::new(),
+            images,
+            host: Default::default(),
+        };
+        let hint = ctx.project(&store, None).unwrap_err().to_string();
+        assert!(hint.contains(store::ALL_ARCHIVED), "{hint}");
+        assert!(hint.contains("create_project and repo \"me/new\""), "{hint}");
     }
 }

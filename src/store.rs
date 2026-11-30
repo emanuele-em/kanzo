@@ -808,7 +808,8 @@ impl Store {
     /// Archives a project, or restores it. The tasks stay; see `Project::out_of_sight`.
     pub fn set_project_archived(&self, slug: &str, archived: bool) -> Result<Project> {
         let project = self.find_project(slug)?;
-        let value = if archived { NOW } else { "NULL" };
+        // Archiving again keeps the date of the first time.
+        let value = if archived { format!("coalesce(archived_at, {NOW})") } else { "NULL".to_string() };
         self.conn.execute(&format!("UPDATE projects SET archived_at = {value} WHERE id = ?1"), [project.id])?;
         self.find_project(&project.slug)
     }
@@ -2458,6 +2459,9 @@ mod tests {
         assert!(archived.archived_at.is_some_and(|t| t.ends_with('Z')));
         assert!(s.changes().unwrap() > changes, "the board reloads");
         assert!(s.find_project("api").unwrap().archived_at.is_some());
+        s.conn.execute("UPDATE projects SET archived_at = '2020-01-01T00:00:00Z'", []).unwrap();
+        let again = s.set_project_archived("api", true).unwrap().archived_at;
+        assert_eq!(again.as_deref(), Some("2020-01-01T00:00:00Z"), "archiving again keeps the date");
         assert_eq!(s.set_project_archived("api", false).unwrap().archived_at, None);
         assert_eq!(s.find_project("api").unwrap().archived_at, None);
         assert!(s.set_project_archived("nope", true).is_err());
