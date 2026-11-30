@@ -98,7 +98,7 @@ class Board:
 
 
 def seed(board):
-    """A busy project spread over every column, and a small one for agents' replies."""
+    """A busy project spread over every column, a small one for agents' replies, and a finished one."""
     board.json("POST", "/api/projects", {"slug": "bench", "name": "Bench"})
     statuses = board.json("GET", "/api/board")["statuses"]
     for i in range(TASKS):
@@ -122,6 +122,14 @@ def seed(board):
         ids.append(task["id"])
     for body in ("Looked into it: the cache is cold on first load.", "Fixed in the last commit."):
         board.json("POST", f"/api/tasks/{ids[0]}/comments", {"body": body})
+
+    # A project the user is done with: a build that can't archive ignores the flag, and
+    # lists it in `list_projects`; one that can leaves it out.
+    board.json("POST", "/api/projects", {"slug": "old", "name": "Old"})
+    for i in range(13):
+        task = board.json("POST", "/api/tasks", {"project": "old", "title": f"Finished task number {i + 1}"})
+        board.json("PATCH", f"/api/tasks/{task['id']}", {"status": statuses[-1]})
+    board.json("PATCH", "/api/projects/old", {"archived": True})
     return ids
 
 

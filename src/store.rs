@@ -131,6 +131,8 @@ const MIGRATIONS: &[&str] = &[
          INSERT INTO events (kind, task_id, project_id, project, status_to)
          VALUES ('task.updated', new.id, new.project_id, (SELECT slug FROM projects WHERE id = new.project_id), new.status);
      END;",
+    // When the user archived the project; NULL for a project in use.
+    "ALTER TABLE projects ADD COLUMN archived_at TEXT;",
 ];
 
 const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -181,8 +183,19 @@ pub struct Project {
     pub repo_urls: Vec<String>,
     pub color: Option<String>,
     pub created_at: String,
+    /// When the user archived the project; only Restore clears it.
+    pub archived_at: Option<String>,
     pub open: i64,
     pub total: i64,
+}
+
+impl Project {
+    /// Archived, with every task done: left out of the sidebar's list and of agents' replies.
+    /// An open task brings it back, and `archived_at` stays set, so it goes away again
+    /// when that task is done.
+    pub fn out_of_sight(&self) -> bool {
+        self.archived_at.is_some() && self.open == 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -599,7 +612,8 @@ impl Store {
             (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status <> ?1),
             (SELECT count(*) FROM tasks t WHERE t.project_id = p.id),
             (SELECT group_concat('https://' || coalesce(host, 'github.com') || '/' || repo, ',' ORDER BY r.rowid)
-             FROM project_repos r WHERE r.project_id = p.id)
+             FROM project_repos r WHERE r.project_id = p.id),
+            p.archived_at
         FROM projects p";
 
     fn project_row(r: &Row) -> rusqlite::Result<Project> {
@@ -616,6 +630,7 @@ impl Store {
             created_at: r.get(5)?,
             open: r.get(6)?,
             total: r.get(7)?,
+            archived_at: r.get(9)?,
         })
     }
 
@@ -650,7 +665,8 @@ impl Store {
         };
         found.ok_or_else(|| {
             let known = self.list_projects().unwrap_or_default();
-            let names: Vec<_> = known.iter().map(|p| p.slug.as_str()).collect();
+            // When every project is archived, this says there are none; create_project still works.
+            let names: Vec<_> = known.iter().filter(|p| !p.out_of_sight()).map(|p| p.slug.as_str()).collect();
             let hint = if names.is_empty() {
                 "there are no projects yet".to_string()
             } else {
@@ -782,6 +798,14 @@ impl Store {
             }
             Ok(())
         })?;
+        self.find_project(&project.slug)
+    }
+
+    /// Archives a project, or restores it. The tasks stay; see `Project::out_of_sight`.
+    pub fn set_project_archived(&self, slug: &str, archived: bool) -> Result<Project> {
+        let project = self.find_project(slug)?;
+        let value = if archived { NOW } else { "NULL" };
+        self.conn.execute(&format!("UPDATE projects SET archived_at = {value} WHERE id = ?1"), [project.id])?;
         self.find_project(&project.slug)
     }
 
@@ -2411,6 +2435,85 @@ mod tests {
         assert_eq!((renamed.slug.as_str(), renamed.name.as_str()), ("web", "Web site"));
         assert!(s.rename_project("web", "  ").is_err());
         assert!(s.find_project("nope").unwrap_err().to_string().contains("api, web"));
+    }
+
+    #[test]
+    fn a_new_board_has_no_archived_project() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        assert_eq!(p.archived_at, None);
+        assert_eq!(s.list_projects().unwrap()[0].archived_at, None);
+    }
+
+    #[test]
+    fn archive_sets_archived_at_and_restore_clears_it() {
+        let (_dir, s) = store();
+        s.create_project("api", "", None).unwrap();
+        let changes = s.changes().unwrap();
+        let archived = s.set_project_archived("api", true).unwrap();
+        assert!(archived.archived_at.is_some_and(|t| t.ends_with('Z')));
+        assert!(s.changes().unwrap() > changes, "the board reloads");
+        assert!(s.find_project("api").unwrap().archived_at.is_some());
+        assert_eq!(s.set_project_archived("api", false).unwrap().archived_at, None);
+        assert_eq!(s.find_project("api").unwrap().archived_at, None);
+        assert!(s.set_project_archived("nope", true).is_err());
+    }
+
+    #[test]
+    fn an_archived_project_without_open_tasks_is_out_of_sight() {
+        let (_dir, s) = store();
+        s.create_project("api", "", None).unwrap();
+        assert!(!s.find_project("api").unwrap().out_of_sight(), "not archived");
+        assert!(s.set_project_archived("api", true).unwrap().out_of_sight());
+        assert!(!s.set_project_archived("api", false).unwrap().out_of_sight(), "restored");
+    }
+
+    #[test]
+    fn an_archived_project_with_an_open_task_shows_again() {
+        let (dir, s) = store();
+        s.set_backlog(true).unwrap();
+        let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
+        let p = s.create_project("api", "", None).unwrap();
+        s.set_project_archived("api", true).unwrap();
+        let status = |s: &str| TaskPatch { status: Some(s.into()), ..Default::default() };
+        let todo = s.create_task(p.id, "todo", "").unwrap();
+        assert!(!s.find_project("api").unwrap().out_of_sight(), "a todo task");
+        s.move_task(todo.id, "done", None).unwrap();
+        assert!(s.find_project("api").unwrap().out_of_sight(), "its last open task is done");
+        s.create_task_in(p.id, "later", status("backlog")).unwrap();
+        let again = s.find_project("api").unwrap();
+        assert!(!again.out_of_sight(), "a backlog task is open too");
+        assert!(again.archived_at.is_some(), "still archived");
+    }
+
+    #[test]
+    fn an_archived_project_stays_out_of_sight_when_it_gets_a_done_task() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        s.set_project_archived("api", true).unwrap();
+        s.create_task_in(p.id, "finished elsewhere", TaskPatch { status: Some("done".into()), ..Default::default() })
+            .unwrap();
+        let archived = s.find_project("api").unwrap();
+        assert_eq!((archived.open, archived.total), (0, 1));
+        assert!(archived.out_of_sight());
+    }
+
+    #[test]
+    fn find_project_still_finds_an_archived_project() {
+        let (_dir, s) = store();
+        let api = s.create_project("api", "", Some("me/api")).unwrap();
+        s.create_project("old", "", None).unwrap();
+        let busy = s.create_project("busy", "", None).unwrap();
+        s.create_task(busy.id, "still open", "").unwrap();
+        s.set_project_archived("api", true).unwrap();
+        s.set_project_archived("old", true).unwrap();
+        s.set_project_archived("busy", true).unwrap();
+        assert_eq!(s.find_project("api").unwrap().id, api.id, "by slug");
+        assert_eq!(s.find_project("me/api").unwrap().id, api.id, "by repo");
+        assert_eq!(s.project_by_repo("me/api").unwrap().unwrap().id, api.id);
+        assert_eq!(s.list_projects().unwrap().len(), 3, "the store lists them all");
+        let hint = s.find_project("nope").unwrap_err().to_string();
+        assert_eq!(hint, "no project \"nope\" (projects: busy)");
     }
 
     #[test]

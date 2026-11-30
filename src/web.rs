@@ -694,6 +694,9 @@ async fn create_project(State(home): Shared, Json(p): Json<NewProject>) -> Respo
 struct ProjectPatch {
     name: Option<String>,
     color: Option<String>,
+    /// true archives the project, false restores it. Open tasks do not stop it; they only
+    /// keep the project in sight (see `Project::out_of_sight`).
+    archived: Option<bool>,
 }
 
 async fn update_project(State(home): Shared, Path(slug): Path<String>, Json(p): Json<ProjectPatch>) -> Response {
@@ -704,6 +707,9 @@ async fn update_project(State(home): Shared, Path(slug): Path<String>, Json(p): 
         }
         if let Some(color) = &p.color {
             project = Some(s.set_project_color(&slug, color)?);
+        }
+        if let Some(archived) = p.archived {
+            project = Some(s.set_project_archived(&slug, archived)?);
         }
         project.map_or_else(|| s.find_project(&slug), Ok)
     })
@@ -1123,6 +1129,29 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// PATCHes the project `api` the way the board does and returns the JSON it answers with.
+    async fn patch_api(home: &Arc<Home>, body: serde_json::Value) -> serde_json::Value {
+        let patch = serde_json::from_value(body).unwrap();
+        let res = update_project(State(home.clone()), Path("api".into()), Json(patch)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn patching_a_project_archives_and_restores_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Arc::new(Home::open(tmp.path().to_path_buf()).unwrap());
+        home.store().unwrap().create_project("api", "", None).unwrap();
+
+        assert!(patch_api(&home, json!({})).await["archived_at"].is_null());
+        let archived = patch_api(&home, json!({ "archived": true })).await;
+        assert!(archived["archived_at"].is_string());
+        let colored = patch_api(&home, json!({ "color": "teal" })).await;
+        assert_eq!(colored["archived_at"], archived["archived_at"], "other changes keep it");
+        assert!(patch_api(&home, json!({ "archived": false })).await["archived_at"].is_null());
+    }
 
     #[test]
     fn changelog_is_for_this_version() {

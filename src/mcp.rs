@@ -116,7 +116,8 @@ impl Ctx {
                 return Ok(p);
             }
         }
-        let known: Vec<String> = store.list_projects()?.into_iter().map(|p| p.slug).collect();
+        let known: Vec<String> =
+            store.list_projects()?.into_iter().filter(|p| !p.out_of_sight()).map(|p| p.slug).collect();
         let known = known.join(", ");
         let msg = match (self.cwd.as_ref().map(|c| c.display()), self.repos.first(), known.is_empty()) {
             (_, None, true) => NO_PROJECTS.to_string(),
@@ -387,9 +388,11 @@ impl Kanzo {
                 if projects.is_empty() {
                     return Ok(NO_PROJECTS.into());
                 }
-                let here = projects.iter().find(|p| p.repos.iter().any(|r| ctx.repos.contains(r)));
+                // Archived projects with no open task are for the user; their slug still works.
+                let (archived, shown): (Vec<_>, Vec<_>) = projects.iter().partition(|p| p.out_of_sight());
+                let here = shown.iter().find(|p| p.repos.iter().any(|r| ctx.repos.contains(r)));
                 let mut out = String::new();
-                for p in &projects {
+                for p in &shown {
                     out.push_str(&p.slug);
                     if p.name != p.slug {
                         let _ = write!(out, " \"{}\"", p.name);
@@ -402,6 +405,11 @@ impl Kanzo {
                         out.push_str(" <- current repo");
                     }
                     out.push('\n');
+                }
+                if !archived.is_empty() {
+                    let n = archived.len();
+                    let projects = if n == 1 { "project" } else { "projects" };
+                    let _ = writeln!(out, "({n} archived {projects} not shown)");
                 }
                 out.pop();
                 Ok(out)
