@@ -50,6 +50,12 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/emanuele-em/kanzo/
 
 または、[最新リリース](https://github.com/emanuele-em/kanzo/releases/latest)から Windows 用の zip をダウンロードし、`kanzo.exe` を `PATH` 上の `bin` という名前のフォルダー（`%USERPROFILE%\.cargo\bin` など）に置いてください。ボードが自動でアップデートされるのは、その場所に置いた場合だけです。
 
+macOS と Linux では Homebrew でもインストールできます。アップデートは `brew upgrade kanzo` で行います。
+
+```sh
+brew install kanzo
+```
+
 すべてのリリースは GitHub によって署名されています。ダウンロードしたファイルは `gh attestation verify <file> --repo emanuele-em/kanzo` で検証できます。Cargo でもインストールできます。
 
 ```sh

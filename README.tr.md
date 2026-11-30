@@ -50,6 +50,12 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/emanuele-em/kanzo/
 
 Ya da [son sürümden](https://github.com/emanuele-em/kanzo/releases/latest) Windows zip dosyasını indir ve `kanzo.exe`'yi `PATH`'inde bulunan `bin` adlı bir klasöre koy, örneğin `%USERPROFILE%\.cargo\bin`: pano kendini yalnızca orada güncelleyebilir.
 
+macOS ve Linux'ta Homebrew ile de kurabilirsin; `brew upgrade kanzo` onu günceller:
+
+```sh
+brew install kanzo
+```
+
 Her sürüm GitHub tarafından imzalanır: indirdiğin dosyayı `gh attestation verify <dosya> --repo emanuele-em/kanzo` ile doğrula. Ya da Cargo ile:
 
 ```sh
