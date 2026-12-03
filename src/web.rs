@@ -30,7 +30,7 @@ const ZH_CN_JS: &str = include_str!("zh-cn.js");
 const LOGO: &[u8] = include_bytes!("logo.png");
 const ICON: &[u8] = include_bytes!("icon.png");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
-const MANIFEST: &str = r##"{"id":"/","name":"Kanzo","start_url":"/","display":"standalone","background_color":"#ffffff","icons":[{"src":"/icon.png","sizes":"192x192 512x512","type":"image/png"}]}"##;
+const MANIFEST: &str = r##"{"name":"Kanzo","start_url":"./","display":"standalone","background_color":"#ffffff","icons":[{"src":"icon.png","sizes":"192x192 512x512","type":"image/png"}]}"##;
 
 /// Scripts only from this server, so even a bug in the Markdown renderer cannot run injected script.
 /// The one inline script, which sets the theme before the first paint, runs by its hash.
@@ -1188,6 +1188,24 @@ mod tests {
         let script = INDEX.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap();
         let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(script));
         assert!(CSP.contains(&format!("'sha256-{hash}'")), "put 'sha256-{hash}' in CSP's script-src");
+    }
+
+    #[test]
+    fn the_page_asks_for_nothing_from_the_root() {
+        // Behind a proxy the board can live under a path, like /kanzo/, so the page, its worker
+        // and the manifest ask for every file and API path relative to where they were loaded.
+        let rooted = |text: &'static str| {
+            ["(\"/", "=\"/", ":\"/", ": \"/", ": `/", "? \"/"].into_iter().find_map(|start| {
+                text.match_indices(start)
+                    .map(|(i, _)| &text[i..])
+                    .find(|at| at[start.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '?'))
+            })
+        };
+        for (name, file) in [("index.html", INDEX), ("app.js", APP_JS), ("sw.js", SW_JS), ("the manifest", MANIFEST)] {
+            if let Some(at) = rooted(file) {
+                panic!("{name} asks for a path from the root: {}", at.chars().take(40).collect::<String>());
+            }
+        }
     }
 
     /// The status of a board's answer to `head`, its request line and headers with `PORT` for
