@@ -20,7 +20,7 @@ async function pending() {
   const timer = setTimeout(() => stop.abort(), 5000);
   try {
     const sub = await self.registration.pushManager.getSubscription();
-    const res = await fetch("/api/push/pending", {
+    const res = await fetch("api/push/pending", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ endpoint: sub ? sub.endpoint : "" }),
@@ -40,14 +40,14 @@ async function show() {
   // shows none: if Kanzo couldn't say which task, one that says a task needs you. When it said
   // none, every task was handled before this push arrived, and there's nothing to say.
   if (!answer) {
-    await self.registration.showNotification(A_TASK.en, { icon: "/icon.png", tag: "kanzo", data: { where: "" } });
+    await self.registration.showNotification(A_TASK.en, { icon: "icon.png", tag: "kanzo", data: { where: "" } });
     return;
   }
   const words = NEEDS_YOU[answer.lang] || NEEDS_YOU.en;
   for (const t of answer.tasks) {
     await self.registration.showNotification(words.replace("{0}", `${t.project}#${t.id}`), {
       body: t.title,
-      icon: "/icon.png",
+      icon: "icon.png",
       tag: `kanzo-${t.shared ? "@" : ""}${t.id}`,
       // The board's address for the task: @ for the shared board this computer joined.
       data: { where: `${t.shared ? "@" : ""}${t.project}/${t.id}` },
@@ -69,7 +69,7 @@ async function open(where) {
     await page.focus();
     page.postMessage({ open: where });
   } else {
-    await self.clients.openWindow("/" + (where ? "#" + where : ""));
+    await self.clients.openWindow("./" + (where ? "#" + where : ""));
   }
 }
 
@@ -79,8 +79,8 @@ self.addEventListener("pushsubscriptionchange", (e) => e.waitUntil(renew(e.oldSu
 
 async function renew(old) {
   const send = (method, body) =>
-    fetch("/api/push", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const { key } = await (await fetch("/api/push")).json();
+    fetch("api/push", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const { key } = await (await fetch("api/push")).json();
   const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
   const sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
   await send("POST", { endpoint: sub.endpoint, lang: "" });
