@@ -310,6 +310,8 @@ editor = "/usr/local/bin/cursor"   # opens file:/// links; on macOS, your text e
 hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board under; they can't open files or change sharing
 ```
 
+Behind a reverse proxy the board also works under a path, like `location /kanzo/ { proxy_pass http://127.0.0.1:4242/; proxy_set_header Host $http_host; }` in nginx, with the proxy's name in `hosts`.
+
 These settings stay on each machine: `kanzo sync` leaves them out.
 
 Settings on the board:

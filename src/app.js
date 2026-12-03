@@ -41,7 +41,8 @@ const state = {
 };
 
 // A joined board's page reaches the shared board under /remote.
-const base = (board = state.on) => board === "shared" ? "/remote" : "";
+// Relative to the page, so the board also works under a path behind a reverse proxy.
+const base = (board = state.on) => board === "shared" ? "./remote" : ".";
 
 // Slugs are lowercase letters, digits and -, so this never matches a project.
 const PROJECT_PICK_MENU = "$task-project";
@@ -2020,7 +2021,7 @@ function notifyOn() {
   const standalone = matchMedia("(display-mode: standalone)");
   const mark = () => {
     const app = standalone.matches;
-    if (app !== new URLSearchParams(location.search).has("app")) history.replaceState(null, "", (app ? "/?app" : "/") + location.hash);
+    if (app !== new URLSearchParams(location.search).has("app")) history.replaceState(null, "", (app ? "./?app" : "./") + location.hash);
   };
   mark();
   if (standalone.addEventListener) standalone.addEventListener("change", mark);
@@ -2038,7 +2039,7 @@ function fromBase64Url(text) {
 // Kanzo learns it back if push.json was lost, and a new key or a subscription its push service
 // refused gets a new subscription.
 async function subscribe() {
-  const worker = await navigator.serviceWorker.register("/sw.js");
+  const worker = await navigator.serviceWorker.register("sw.js");
   await navigator.serviceWorker.ready;
   const key = fromBase64Url((await api("GET", "/push", null, "local")).key);
   const options = { userVisibleOnly: true, applicationServerKey: key };
@@ -2057,7 +2058,7 @@ async function subscribe() {
 }
 
 async function unsubscribe() {
-  const worker = await navigator.serviceWorker.getRegistration("/");
+  const worker = await navigator.serviceWorker.getRegistration("./");
   const sub = await worker?.pushManager.getSubscription();
   if (!sub) return;
   try { await api("DELETE", "/push", { endpoint: sub.endpoint }, "local"); } catch {}
@@ -2350,7 +2351,7 @@ async function loadWhatsNew() {
   const notes = $("#whats-new");
   if (notes.firstChild) return;
   try {
-    const res = await fetch("/changelog.md");
+    const res = await fetch("changelog.md");
     if (res.ok) notes.innerHTML = markdown(await res.text());
   } catch {}
 }
@@ -2524,7 +2525,7 @@ setInterval(() => {
 function loadDictionary() {
   if (LANG === "en") return Promise.resolve();
   return new Promise((resolve) => {
-    const script = el("script", { src: `/i18n/${LANG}.js` });
+    const script = el("script", { src: `i18n/${LANG}.js` });
     script.addEventListener("load", () => { try { DICT = ZH_CN; } catch { DICT = null; } resolve(); });
     script.addEventListener("error", () => resolve());
     document.head.append(script);
