@@ -43,6 +43,7 @@ const ZH_CN = {
   "Escalated": "已升级",
   "An agent asks you to look; moving the task clears it": "智能体请你查看；移动任务即可清除",
   "Copy {0}": "复制 {0}",
+  "Taken by {0}": "由 {0} 领取",
   "Copied {0}": "已复制 {0}",
   "Show {0}": "展开{0}",
   "Collapse {0}": "折叠{0}",

@@ -141,6 +141,13 @@ const MIGRATIONS: &[&str] = &[
     // board with a long done history doesn't read every done task to find its own.
     "DROP INDEX tasks_by_project_status;
      CREATE INDEX tasks_by_project_status ON tasks(project_id, status, position);",
+    // Who took a task in doing, like an agent's client name; NULL for none. However the task
+    // leaves doing (an edit, a drag, a group move), the trigger clears it, so it never outlives the work.
+    "ALTER TABLE tasks ADD COLUMN taken_by TEXT;
+     CREATE TRIGGER tasks_taken_by_ends AFTER UPDATE OF status ON tasks
+     WHEN new.status <> 'doing' AND new.taken_by IS NOT NULL BEGIN
+         UPDATE tasks SET taken_by = NULL WHERE id = new.id;
+     END;",
 ];
 
 const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -225,6 +232,9 @@ pub struct Task {
     /// An agent handed it to the user, until it next moves to another column. Left out when not, as on most tasks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub escalated: bool,
+    /// Who took it, while it's in doing. Left out when no one did, as on most tasks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<String>,
     pub status: String,
     pub position: f64,
     pub created_at: String,
@@ -326,6 +336,8 @@ pub struct TaskPatch {
     pub waits_on: Option<String>,
     /// Without it, a move to another column clears it.
     pub escalated: Option<bool>,
+    /// Who has it, for a task that is or ends in doing; "" clears. Leaving doing clears it.
+    pub taken_by: Option<String>,
 }
 
 /// The most a comment saved with a task edit (`update_task`'s `comment`) can hold: 16 KiB of
@@ -841,7 +853,7 @@ impl Store {
 
     const TASK_SELECT: &str = "SELECT t.id, p.slug, t.title, t.description, t.status, t.position,
             t.created_at, t.updated_at, (SELECT count(*) FROM comments c WHERE c.task_id = t.id), t.tags, t.human,
-            t.url, t.escalated, t.priority
+            t.url, t.escalated, t.priority, t.taken_by
         FROM tasks t JOIN projects p ON p.id = t.project_id";
 
     fn task_row(r: &Row) -> rusqlite::Result<Task> {
@@ -855,6 +867,7 @@ impl Store {
             human: r.get(10)?,
             priority: r.get(13)?,
             escalated: r.get(12)?,
+            taken_by: r.get(14)?,
             status: r.get(4)?,
             position: r.get(5)?,
             created_at: r.get(6)?,
@@ -1165,6 +1178,13 @@ impl Store {
         let position = status.map(|s| Self::end_of_column(c, s, id)).transpose()?;
         // A move ends an escalation, unless the same edit escalates again.
         let escalated = patch.escalated.or(status.map(|_| false));
+        let taken_by = match patch.taken_by.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() && status.unwrap_or(&current.status) != STATUSES[1] => {
+                return Err(Error::Invalid(format!("taken_by is for a task in {}", STATUSES[1])));
+            }
+            Some(name) => Some((!name.is_empty()).then(|| name.to_string())),
+            None => None,
+        };
         // One statement, so one edit is one event: task.moved when the status changes too.
         c.execute(
             &format!(
@@ -1172,12 +1192,13 @@ impl Store {
                    human = coalesce(?3, human), tags = coalesce(?4, tags),
                    description = coalesce(?5, description), url = coalesce(?7, url),
                    status = coalesce(?8, status), position = coalesce(?9, position),
-                   escalated = coalesce(?10, escalated), priority = iif(?11, ?12, priority), updated_at = {NOW}
+                   escalated = coalesce(?10, escalated), priority = iif(?11, ?12, priority),
+                   taken_by = iif(?13, ?14, taken_by), updated_at = {NOW}
                  WHERE id = ?6 AND (coalesce(?1, title), coalesce(?2, project_id), coalesce(?3, human),
                    coalesce(?4, tags), coalesce(?5, description), coalesce(?7, url), coalesce(?8, status),
-                   coalesce(?10, escalated), iif(?11, ?12, priority))
-                   -- IS NOT, as a priority can be NULL, which <> can't tell apart.
-                   IS NOT (title, project_id, human, tags, description, url, status, escalated, priority)"
+                   coalesce(?10, escalated), iif(?11, ?12, priority), iif(?13, ?14, taken_by))
+                   -- IS NOT, as a priority or taken_by can be NULL, which <> can't tell apart.
+                   IS NOT (title, project_id, human, tags, description, url, status, escalated, priority, taken_by)"
             ),
             params![
                 edit.title,
@@ -1191,11 +1212,15 @@ impl Store {
                 position,
                 escalated,
                 edit.priority.is_some(),
-                edit.priority.flatten()
+                edit.priority.flatten(),
+                taken_by.is_some(),
+                taken_by.clone().flatten()
             ],
         )?;
-        // The events trigger doesn't watch escalated: one that changes in place is written here.
-        let escalation = status.is_none() && escalated.is_some_and(|e| e != current.escalated);
+        // The events trigger doesn't watch escalated or taken_by: one that changes in place is written here.
+        let escalation = status.is_none()
+            && (escalated.is_some_and(|e| e != current.escalated)
+                || taken_by.as_ref().is_some_and(|t| *t != current.taken_by));
         let waits = match &patch.waits_on {
             Some(keys) => self.set_waits(c, id, keys)?,
             None => false,
@@ -1318,7 +1343,7 @@ impl Store {
 
     #[cfg(test)]
     pub fn next_task(&self, project_id: Option<i64>) -> Result<Option<Task>> {
-        self.next_task_matching(project_id, "")
+        self.next_task_matching(project_id, "", None)
     }
 
     /// The todo tasks for agents that match `query`, from FROM on, with its values. `hidden` is
@@ -1349,7 +1374,14 @@ impl Store {
 
     /// Higher priorities first, then the top of the column. With priority hidden in Settings, only
     /// the column, as agents can't see it then.
-    pub fn next_task_matching(&self, project_id: Option<i64>, query: &str) -> Result<Option<Task>> {
+    /// `taken_by` records who took it, like an agent's client name.
+    pub fn next_task_matching(
+        &self,
+        project_id: Option<i64>,
+        query: &str,
+        taken_by: Option<&str>,
+    ) -> Result<Option<Task>> {
+        let taken_by = taken_by.map(str::trim).filter(|n| !n.is_empty());
         let hidden = self.hidden_properties()?;
         let (todo, values) = self.agents_todo(project_id, query, &hidden)?;
         let first = if hidden.iter().any(|p| p == "priority") { "" } else { BY_PRIORITY };
@@ -1361,10 +1393,10 @@ impl Store {
                 let position = Self::end_of_column(c, to, id)?;
                 c.execute(
                     &format!(
-                        "UPDATE tasks SET status = ?1, position = ?2, escalated = 0, updated_at = {NOW}
+                        "UPDATE tasks SET status = ?1, position = ?2, escalated = 0, taken_by = ?4, updated_at = {NOW}
                          WHERE id = ?3"
                     ),
-                    params![to, position, id],
+                    params![to, position, id, taken_by],
                 )?;
             }
             Ok(id)
@@ -1638,6 +1670,7 @@ impl Filter {
             ("title", word) => format!("has_word(t.title, {})", self.bind(word)),
             ("description", word) => format!("has_word(t.description, {})", self.bind(word)),
             ("url", word) => format!("has_word(t.url, {})", self.bind(word)),
+            ("by", name) => format!("lower(t.taken_by) = lower({})", self.bind(name)),
             ("comment", word) => {
                 format!("t.id IN (SELECT task_id FROM comments WHERE has_word(body, {}))", self.bind(word))
             }
@@ -2080,7 +2113,7 @@ mod tests {
         s.update_task(blocked.id, waits(&format!("#{}, api#{}", blocker.id, other.id))).unwrap();
         assert_eq!(s.get_task(blocked.id).unwrap().waiting_on, [blocker.id, other.id]);
 
-        assert_eq!(s.next_task_matching(None, "tag:bug").unwrap().map(|t| t.id), None);
+        assert_eq!(s.next_task_matching(None, "tag:bug", None).unwrap().map(|t| t.id), None);
         assert_eq!(s.waiting_in_todo(None, "tag:bug").unwrap(), 1);
         assert_eq!(s.waiting_in_todo(None, "tag:nope").unwrap(), 0);
         assert_eq!(s.next_task(None).unwrap().map(|t| t.id), Some(other.id));
@@ -2261,6 +2294,63 @@ mod tests {
         s.move_task(t, "todo", None).unwrap();
         assert!(!escalated());
         assert_eq!(s.next_task(None).unwrap().map(|t| t.id), Some(t));
+    }
+
+    #[test]
+    fn taking_a_task_records_who_until_it_leaves_doing() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let [a, b] = ["a", "b"].map(|t| s.create_task(p.id, t, "").unwrap().id);
+        let by = |id| s.get_task(id).unwrap().taken_by;
+
+        assert_eq!(s.next_task_matching(None, "", Some(" worker-1 ")).unwrap().map(|t| t.id), Some(a));
+        assert_eq!(by(a).as_deref(), Some("worker-1"));
+        assert_eq!(s.next_task_matching(None, "", None).unwrap().map(|t| t.id), Some(b));
+        assert_eq!(by(b), None, "next_task without a name records none");
+
+        // Named or renamed in place, and found by it whatever the case.
+        let take = |name: &str| TaskPatch { taken_by: Some(name.into()), ..Default::default() };
+        s.update_task(b, take("Worker-2")).unwrap();
+        assert_eq!(by(b).as_deref(), Some("Worker-2"));
+        let found: Vec<i64> = s.search("by:worker-2", None).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(found, vec![b]);
+        s.update_task(b, take("")).unwrap();
+        assert_eq!(by(b), None, "\"\" clears it");
+
+        // Only a task that is or ends in doing can be taken.
+        let to = |status: &str| TaskPatch { status: Some(status.into()), ..Default::default() };
+        let err = s.update_task(b, TaskPatch { taken_by: Some("x".into()), ..to("review") }).unwrap_err();
+        assert!(err.to_string().contains("taken_by is for a task in doing"), "{err}");
+        assert_eq!(s.get_task(b).unwrap().status, "doing", "a refused edit changes nothing");
+    }
+
+    #[test]
+    fn every_way_a_task_leaves_doing_clears_who_took_it() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "Ship it", "").unwrap().id;
+        let to = |status: &str| TaskPatch { status: Some(status.into()), ..Default::default() };
+        let take = || {
+            s.update_task(t, TaskPatch { taken_by: Some("worker".into()), ..to("doing") }).unwrap();
+            assert_eq!(s.get_task(t).unwrap().taken_by.as_deref(), Some("worker"));
+        };
+        let by = || s.get_task(t).unwrap().taken_by;
+
+        take();
+        s.update_task(t, TaskPatch { title: Some("Ship it now".into()), ..Default::default() }).unwrap();
+        s.move_task(t, "doing", None).unwrap();
+        assert!(by().is_some(), "edits and a new place in doing keep it");
+        s.update_task(t, to("review")).unwrap();
+        assert_eq!(by(), None, "update_task");
+        take();
+        s.move_task(t, "todo", None).unwrap();
+        assert_eq!(by(), None, "a card dragged on the board");
+        take();
+        s.move_tasks(&[t], "review", None).unwrap();
+        assert_eq!(by(), None, "a group dragged on the board");
+        take();
+        s.update_tasks(&[t], Some("todo"), "", "").unwrap();
+        assert_eq!(by(), None, "a group moved from the selection bar");
     }
 
     #[test]
@@ -2884,7 +2974,7 @@ mod tests {
         tagged("First in the epic", false);
         tagged("Second in the epic", false);
 
-        let next = |q: &str| s.next_task_matching(Some(api.id), q).unwrap().map(|t| t.title);
+        let next = |q: &str| s.next_task_matching(Some(api.id), q, None).unwrap().map(|t| t.title);
         assert_eq!(next("is:human"), None);
         assert_eq!(next("tag:nope"), None);
         assert_eq!(next("tag:billing").as_deref(), Some("First in the epic"));
@@ -2907,7 +2997,7 @@ mod tests {
         s.set_property("comments", false).unwrap();
         assert_eq!((found("tag:secret"), found("secret"), found("comment:whisper"), found("whisper")), (0, 0, 0, 0));
         assert_eq!(found("has:tags"), 0);
-        assert_eq!(s.next_task_matching(None, "tag:secret").unwrap().map(|t| t.id), None);
+        assert_eq!(s.next_task_matching(None, "tag:secret", None).unwrap().map(|t| t.id), None);
         assert_eq!(found("plain"), 1, "what stays visible still matches");
         assert_eq!(s.search("tag:secret", None).unwrap().len(), 1, "the board still sees them");
     }

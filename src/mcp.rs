@@ -335,6 +335,8 @@ struct UpdateTaskArgs {
     comment: Option<String>,
     /// Asks the user to look; the task's next move clears it.
     escalated: Option<bool>,
+    /// Who has it in doing; defaults to your client's name when you move it there. "" clears.
+    taken_by: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -362,6 +364,8 @@ struct NextTaskArgs {
     project: Option<String>,
     /// As in list_tasks, like tag:bug.
     filter: Option<String>,
+    /// Who takes it; defaults to your client's name.
+    taken_by: Option<String>,
 }
 
 impl Kanzo {
@@ -583,11 +587,15 @@ impl Kanzo {
         Parameters(args): Parameters<UpdateTaskArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let author = client_name(&context).unwrap_or_else(|| "agent".into());
+        let client = client_name(&context);
+        let author = client.clone().unwrap_or_else(|| "agent".into());
         Ok(self
             .run(move |_, store| {
                 let before = args.id.find(store)?;
                 let status = args.status.map(|s| s.trim().to_ascii_lowercase());
+                // Moving a task into doing takes it, as the caller unless it names someone.
+                let into_doing = status.as_deref() == Some("doing") && before.status != "doing";
+                let taken_by = args.taken_by.or_else(|| client.filter(|_| into_doing));
                 let project = args.project.as_deref().map(str::trim).filter(|p| !p.is_empty());
                 let project_id = project.map(|p| store.find_project(p)).transpose()?.map(|p| p.id);
                 // A comment that is present but empty or too long is refused, with the rest of the update.
@@ -606,6 +614,7 @@ impl Kanzo {
                         url: args.url,
                         waits_on: args.waits_on,
                         escalated: args.escalated,
+                        taken_by,
                     },
                     comment,
                 )?;
@@ -646,14 +655,15 @@ impl Kanzo {
     async fn next_task(
         &self,
         Parameters(args): Parameters<NextTaskArgs>,
-        ext: Extensions,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let taken_by = args.taken_by.or_else(|| client_name(&context));
         Ok(self
-            .run_for(&ext, move |ctx, store| {
+            .run_for(&context.extensions, move |ctx, store| {
                 let project = ctx.scope(store, args.project.as_deref())?;
                 let id = project.as_ref().map(|p| p.id);
                 let filter = args.filter.as_deref().unwrap_or("");
-                match store.next_task_matching(id, filter)? {
+                match store.next_task_matching(id, filter, taken_by.as_deref())? {
                     Some(task) => Ok(format!("Moved to {}:\n{}", task.status, task_detail(ctx, store, &task)?)),
                     None => {
                         let waiting = store.waiting_in_todo(id, filter)?;
@@ -736,7 +746,14 @@ fn shown(hidden: &[String], property: &str) -> bool {
 }
 
 fn task_line(out: &mut String, t: &Task, hidden: &[String]) {
-    let _ = write!(out, "{} [{}] ", t.key(), t.status);
+    match &t.taken_by {
+        Some(by) => {
+            let _ = write!(out, "{} [{} by {by}] ", t.key(), t.status);
+        }
+        None => {
+            let _ = write!(out, "{} [{}] ", t.key(), t.status);
+        }
+    }
     if let Some(p) = t.priority.filter(|_| shown(hidden, "priority")) {
         let _ = write!(out, "P{p} ");
     }
@@ -792,6 +809,9 @@ fn task_detail(ctx: &Ctx, store: &Store, t: &Task) -> store::Result<String> {
         write_tags(&mut out, t);
     }
     let _ = write!(out, "\nstatus: {}", t.status);
+    if let Some(by) = &t.taken_by {
+        let _ = write!(out, ", taken by {by}");
+    }
     // Right after the status, which it qualifies.
     if shown(&hidden, "waiting") {
         write_waits(&mut out, t);
@@ -1162,6 +1182,32 @@ mod tests {
 
             assert!(reply.contains("Comment added"), "{reply}");
             assert_eq!(authors(&home, &task), ["agent"]);
+        });
+    }
+
+    #[test]
+    fn a_task_taken_into_doing_says_who_took_it() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let next = call_message("next_task", json!({ "project": "api" }), stateless(Some("claude-code")));
+            let taken = agent.send(next).await.unwrap();
+            assert!(text(&taken).contains("status: doing, taken by claude-code"), "{taken}");
+
+            // A dispatcher names its worker; the list says who has it.
+            let args = json!({ "id": task.key(), "taken_by": "worker-2" });
+            agent.send(call_message("update_task", args, stateless(Some("claude-code")))).await.unwrap();
+            let list = call_message("list_tasks", json!({ "project": "api" }), stateless(None));
+            let listed = agent.send(list).await.unwrap();
+            assert!(text(&listed).contains("api#1 [doing by worker-2] Ship it"), "{listed}");
+
+            // Handed back, it's no one's; moved into doing with update_task, it's the caller's.
+            let back = json!({ "id": task.key(), "status": "todo" });
+            agent.send(call_message("update_task", back, stateless(Some("claude-code")))).await.unwrap();
+            assert_eq!(home.store().unwrap().get_task(task.id).unwrap().taken_by, None);
+            let again = json!({ "id": task.key(), "status": "doing" });
+            agent.send(call_message("update_task", again, stateless(Some("codex")))).await.unwrap();
+            assert_eq!(home.store().unwrap().get_task(task.id).unwrap().taken_by.as_deref(), Some("codex"));
         });
     }
 
