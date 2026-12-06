@@ -980,7 +980,7 @@ const isPriority = (v) => /^p?[0-3]$/.test(v);
 // What the server takes as each qualifier's value: anything else makes it a plain word.
 const QUALIFIERS = new Map([
   ["tag", anyText], ["status", anyText], ["project", anyText], ["title", anyText], ["description", anyText],
-  ["url", anyText], ["comment", anyText], ["id", inRange(isNumber)], ["comments", inRange(isNumber)],
+  ["url", anyText], ["comment", anyText], ["by", anyText], ["id", inRange(isNumber)], ["comments", inRange(isNumber)],
   ["images", inRange(isNumber)], ["created", inRange(isDate)], ["updated", inRange(isDate)], ["priority", inRange(isPriority)],
   ["is", (v) => ["human", "waiting", "escalated"].includes(v)], ["has", isField], ["no", isField],
 ]);
@@ -1061,6 +1061,11 @@ function urlChip(t) {
   return el("a", { class: "tag url", href: t.url, target: "_blank", rel: "noopener", title: t.url, draggable: "false",
                    onclick: (e) => e.stopPropagation() },
     icon("url"), t.url.split("/")[2].replace(/^www\./, ""));
+}
+
+// Who took a task in doing, like an agent; the server clears it when the task leaves doing.
+function takenChip(t) {
+  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, t.taken_by) : null;
 }
 
 // Only on cards, like the URL. Most tasks have no waiting_on at all, to keep the board's reply small.
@@ -1214,7 +1219,7 @@ function card(t, showProject, row) {
       el("span", { class: "num", title: tr("Copy {0}", key(t)), onclick: (e) => { e.stopPropagation(); copyKey(key(t)); } },
         showProject ? el("span", { class: "dot", style: `background:${projectColor(t.project)}` }) : null, `#${t.id}`)),
     row ? null : escalated,
-    ...summary(t, waitChip(t), urlChip(t)).slice(row ? 1 : 0));
+    ...summary(t, takenChip(t), waitChip(t), urlChip(t)).slice(row ? 1 : 0));
   node.addEventListener("dragstart", (e) => {
     state.dragging = t.id;
     e.dataTransfer.effectAllowed = "move";
