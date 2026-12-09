@@ -874,6 +874,32 @@ impl Store {
         Ok(self.list_tasks_keeping_done(project_id, status, None)?.0)
     }
 
+    /// The list in two halves, so each one searches `tasks_by_column` and a long done history
+    /// isn't read. `< done OR > done` keeps a task whose status is no longer a column, as
+    /// `<> done` did. With `keep`, the newest `?4` done tasks; without, every one.
+    fn list_sql(keep: bool) -> String {
+        let done_tasks = if keep {
+            "t.id IN (SELECT id FROM tasks WHERE status = ?3 AND (?1 IS NULL OR project_id = ?1)
+                ORDER BY position DESC LIMIT ?4)"
+        } else {
+            "t.status = ?3"
+        };
+        format!(
+            "SELECT * FROM (
+               {select} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2)
+                 AND (t.status < ?3 OR t.status > ?3)
+               UNION ALL
+               {select} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2) AND {done_tasks}
+             ) ORDER BY position",
+            select = Self::TASK_SELECT
+        )
+    }
+
+    /// Two queries, not one with `?2 IS NULL OR`, so each counts from an index alone: one that
+    /// SQLite has to plan for both cases reads every done task to check its project.
+    const DONE_COUNT: &str = "SELECT count(*) FROM tasks WHERE status = ?1";
+    const DONE_IN_PROJECT: &str = "SELECT count(*) FROM tasks WHERE status = ?1 AND project_id = ?2";
+
     /// The done column only grows, so only its newest `keep_done` tasks are read.
     pub fn list_tasks_keeping_done(
         &self,
@@ -882,29 +908,21 @@ impl Store {
         keep_done: Option<usize>,
     ) -> Result<(Vec<Task>, usize)> {
         let done = DONE;
-        // SQLite reads a negative LIMIT as no limit.
-        let limit = keep_done.map_or(-1, |n| n as i64);
-        let sql = format!(
-            "{} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2)
-               AND (t.status <> ?3 OR t.id IN (SELECT id FROM tasks WHERE status = ?3
-                    AND (?1 IS NULL OR project_id = ?1) ORDER BY position DESC LIMIT ?4))
-             ORDER BY t.position",
-            Self::TASK_SELECT
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut tasks: Vec<Task> = stmt
-            .query_map(params![project_id, status, done, limit], Self::task_row)?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare(&Self::list_sql(keep_done.is_some()))?;
+        let rows = match keep_done {
+            Some(keep) => stmt.query_map(params![project_id, status, done, keep as i64], Self::task_row)?,
+            None => stmt.query_map(params![project_id, status, done], Self::task_row)?,
+        };
+        let mut tasks: Vec<Task> = rows.collect::<rusqlite::Result<_>>()?;
         self.add_waiting(&mut tasks)?;
         let column = |t: &Task| self.statuses().iter().position(|s| *s == t.status).unwrap_or(usize::MAX);
         tasks.sort_by_key(column);
         let hidden = match keep_done {
             Some(keep) if status.is_none_or(|s| s == done) => {
-                let all: i64 = self.conn.query_row(
-                    "SELECT count(*) FROM tasks WHERE status = ?1 AND (?2 IS NULL OR project_id = ?2)",
-                    params![done, project_id],
-                    |r| r.get(0),
-                )?;
+                let all: i64 = match project_id {
+                    Some(id) => self.conn.query_row(Self::DONE_IN_PROJECT, params![done, id], |r| r.get(0))?,
+                    None => self.conn.query_row(Self::DONE_COUNT, [done], |r| r.get(0))?,
+                };
                 usize::try_from(all).unwrap_or(0).saturating_sub(keep)
             }
             _ => 0,
@@ -2402,6 +2420,46 @@ mod tests {
         assert_eq!(s.list_tasks_keeping_done(None, Some("todo"), Some(0)).unwrap().1, 0);
         let (all, hidden) = s.list_tasks_keeping_done(None, None, None).unwrap();
         assert_eq!((titles(&all), hidden), (vec!["open", "d1", "d2", "d3", "d4"], 0));
+    }
+
+    #[test]
+    fn a_status_that_is_no_longer_a_column_is_still_listed() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        // One sorts before done and one after, as the list reads the two sides of it apart.
+        for status in ["archive", "zzz"] {
+            let t = s.create_task(p.id, status, "").unwrap();
+            s.conn.execute("UPDATE tasks SET status = ?1 WHERE id = ?2", params![status, t.id]).unwrap();
+        }
+        let d = s.create_task(p.id, "d", "").unwrap();
+        s.move_task(d.id, "done", None).unwrap();
+        for keep in [Some(5), None] {
+            let (tasks, _) = s.list_tasks_keeping_done(None, None, keep).unwrap();
+            assert_eq!(titles(&tasks), vec!["d", "archive", "zzz"], "{keep:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_reads_no_whole_table() {
+        let (_dir, s) = store();
+        for keep in [true, false] {
+            let mut stmt = s.conn.prepare(&format!("EXPLAIN QUERY PLAN {}", Store::list_sql(keep))).unwrap();
+            let detail = |r: &Row| r.get::<_, String>(3);
+            let plan: Vec<String> = if keep {
+                stmt.query_map(params![None::<i64>, None::<String>, DONE, 50], detail)
+            } else {
+                stmt.query_map(params![None::<i64>, None::<String>, DONE], detail)
+            }
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+            assert!(!plan.iter().any(|d| d.starts_with("SCAN")), "{keep}: {plan:?}");
+        }
+        let explain = |sql: &str| format!("EXPLAIN QUERY PLAN {sql}");
+        let all: String = s.conn.query_row(&explain(Store::DONE_COUNT), [DONE], |r| r.get(3)).unwrap();
+        assert!(all.contains("COVERING INDEX tasks_by_column"), "{all}");
+        let one: String = s.conn.query_row(&explain(Store::DONE_IN_PROJECT), params![DONE, 1], |r| r.get(3)).unwrap();
+        assert!(one.contains("COVERING INDEX tasks_by_project_status"), "{one}");
     }
 
     #[test]
