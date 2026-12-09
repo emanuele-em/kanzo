@@ -137,6 +137,10 @@ const MIGRATIONS: &[&str] = &[
     // every task. It still finds a project's tasks, as the index it replaces did.
     "DROP INDEX tasks_by_project;
      CREATE INDEX tasks_by_project_status ON tasks(project_id, status);",
+    // A project's newest done tasks come from the index in order, so a small project on a
+    // board with a long done history doesn't read every done task to find its own.
+    "DROP INDEX tasks_by_project_status;
+     CREATE INDEX tasks_by_project_status ON tasks(project_id, status, position);",
 ];
 
 const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -874,22 +878,25 @@ impl Store {
         Ok(self.list_tasks_keeping_done(project_id, status, None)?.0)
     }
 
-    /// The list in two halves, so each one searches `tasks_by_column` and a long done history
-    /// isn't read. `< done OR > done` keeps a task whose status is no longer a column, as
-    /// `<> done` did. With `keep`, the newest `?4` done tasks; without, every one.
-    fn list_sql(keep: bool) -> String {
-        let done_tasks = if keep {
-            "t.id IN (SELECT id FROM tasks WHERE status = ?3 AND (?1 IS NULL OR project_id = ?1)
-                ORDER BY position DESC LIMIT ?4)"
-        } else {
-            "t.status = ?3"
+    /// The list in two halves, so each one searches an index and a long done history isn't
+    /// read. `< done OR > done` keeps a task whose status is no longer a column, as `<> done`
+    /// did. With `keep`, the newest `?4` done tasks; without, every one. With a project, its
+    /// done tasks come from `tasks_by_project_status`; `?1 IS NULL OR` would keep SQLite off it.
+    fn list_sql(keep: bool, project: bool) -> String {
+        let in_project = if project { "project_id = ?1" } else { "?1 IS NULL" };
+        let done_tasks = match (keep, project) {
+            (true, _) => format!(
+                "t.id IN (SELECT id FROM tasks WHERE {in_project} AND status = ?3 ORDER BY position DESC LIMIT ?4)"
+            ),
+            (false, true) => "t.project_id = ?1 AND t.status = ?3".to_string(),
+            (false, false) => "?1 IS NULL AND t.status = ?3".to_string(),
         };
         format!(
             "SELECT * FROM (
                {select} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2)
                  AND (t.status < ?3 OR t.status > ?3)
                UNION ALL
-               {select} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2) AND {done_tasks}
+               {select} WHERE (?2 IS NULL OR t.status = ?2) AND {done_tasks}
              ) ORDER BY position",
             select = Self::TASK_SELECT
         )
@@ -908,7 +915,7 @@ impl Store {
         keep_done: Option<usize>,
     ) -> Result<(Vec<Task>, usize)> {
         let done = DONE;
-        let mut stmt = self.conn.prepare(&Self::list_sql(keep_done.is_some()))?;
+        let mut stmt = self.conn.prepare(&Self::list_sql(keep_done.is_some(), project_id.is_some()))?;
         let rows = match keep_done {
             Some(keep) => stmt.query_map(params![project_id, status, done, keep as i64], Self::task_row)?,
             None => stmt.query_map(params![project_id, status, done], Self::task_row)?,
@@ -2442,18 +2449,22 @@ mod tests {
     #[test]
     fn the_list_reads_no_whole_table() {
         let (_dir, s) = store();
-        for keep in [true, false] {
-            let mut stmt = s.conn.prepare(&format!("EXPLAIN QUERY PLAN {}", Store::list_sql(keep))).unwrap();
+        for (keep, project) in [(true, false), (false, false), (true, true), (false, true)] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", Store::list_sql(keep, project));
+            let mut stmt = s.conn.prepare(&sql).unwrap();
+            let id = project.then_some(1);
             let detail = |r: &Row| r.get::<_, String>(3);
             let plan: Vec<String> = if keep {
-                stmt.query_map(params![None::<i64>, None::<String>, DONE, 50], detail)
+                stmt.query_map(params![id, None::<String>, DONE, 50], detail)
             } else {
-                stmt.query_map(params![None::<i64>, None::<String>, DONE], detail)
+                stmt.query_map(params![id, None::<String>, DONE], detail)
             }
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-            assert!(!plan.iter().any(|d| d.starts_with("SCAN")), "{keep}: {plan:?}");
+            assert!(!plan.iter().any(|d| d.starts_with("SCAN")), "{keep} {project}: {plan:?}");
+            let by_project = plan.iter().any(|d| d.contains("tasks_by_project_status"));
+            assert_eq!(by_project, project, "{keep} {project}: {plan:?}");
         }
         let explain = |sql: &str| format!("EXPLAIN QUERY PLAN {sql}");
         let all: String = s.conn.query_row(&explain(Store::DONE_COUNT), [DONE], |r| r.get(3)).unwrap();
