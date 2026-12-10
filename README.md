@@ -140,7 +140,7 @@ One `update_task` call moves a task and saves its `comment`, signed with the age
 
 ## Park ideas in a backlog
 
-Turn on Backlog in Settings for a column agents leave alone, until you move its tasks to `todo`.
+Turn on Backlog in Settings for a column agents leave alone, until you move its tasks to `todo`. The `+` at the top of a column starts a task there, so an idea goes straight to the backlog.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">

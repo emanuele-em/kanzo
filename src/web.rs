@@ -751,12 +751,14 @@ struct NewTask {
     project: String,
     title: String,
     description: Option<String>,
+    status: Option<String>,
 }
 
 async fn create_task(State(home): Shared, Json(t): Json<NewTask>) -> Response {
     with_store(home, move |_, s| {
         let project = s.find_project(&t.project)?;
-        s.create_task_in(project.id, &t.title, TaskPatch { description: t.description, ..Default::default() })
+        let patch = TaskPatch { description: t.description, status: t.status, ..Default::default() };
+        s.create_task_in(project.id, &t.title, patch)
     })
     .await
 }
@@ -1580,6 +1582,27 @@ mod tests {
             let (_, board) = get_from(&home, "/api/board").await;
             assert_eq!(board["events_kept"], 300);
             assert_eq!(status(&home, Net::Private, &[], None, patch, r#"{"events_kept":50}"#).await, "400");
+        });
+    }
+
+    #[test]
+    fn the_board_starts_a_task_in_the_column_it_names() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            home.store().unwrap().create_project("api", "", None).unwrap();
+            let post = "POST /api/tasks HTTP/1.0\r\nHost: 127.0.0.1:PORT";
+            let later = r#"{"project":"api","title":"later","status":"backlog"}"#;
+            assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "400", "no backlog column yet");
+
+            home.store().unwrap().set_backlog(true).unwrap();
+            assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "200");
+            assert_eq!(status(&home, Net::Private, &[], None, post, r#"{"project":"api","title":"now"}"#).await, "200");
+            let (_, board) = get_from(&home, "/api/board").await;
+            let columns: Vec<_> =
+                board["tasks"].as_array().unwrap().iter().map(|t| (&t["title"], &t["status"])).collect();
+            assert_eq!(columns, [(&json!("later"), &json!("backlog")), (&json!("now"), &json!("todo"))]);
         });
     }
 

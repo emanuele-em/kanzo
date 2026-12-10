@@ -140,7 +140,7 @@ codex mcp add kanzo -- kanzo mcp                 # Codex
 
 ## 把想法放进暂存列
 
-在设置中打开“暂存列”，就会多出一列智能体不会碰的任务，直到你把它们移到 `todo`。
+在设置中打开“暂存列”，就会多出一列智能体不会碰的任务，直到你把它们移到 `todo`。点列顶部的 `+` 就在该列新建任务，想法可以直接放进暂存列。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">
