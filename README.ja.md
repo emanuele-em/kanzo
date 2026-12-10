@@ -106,8 +106,15 @@ kanzo
 > **エージェントに頼むだけです:** *「Kanzo を MCP サーバーとして追加して。」* そのあとエージェントを再起動してください。
 
 ```sh
+kanzo connect
+```
+
+Claude Code、Codex、Gemini CLI のうちインストールされているものに、それぞれのコマンドを使って Kanzo を追加します。何度実行しても大丈夫です。すでに Kanzo があるエージェントはそのままにします。手動で追加することもできます。
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 ほかの MCP クライアントでは、`kanzo mcp` を実行するか（Raycast などのアプリでは `which kanzo` で調べたフルパスが必要です）、起動中のボードの `http://localhost:4242/mcp` を使ってください。
@@ -288,6 +295,7 @@ Pi では、`kanzo service install` を使うと再起動後もボードが動�
 | `kanzo` | http://localhost:4242 でボードを起動して開きます。別のポートにするには `--port`、開かないようにするには `--no-open` |
 | `kanzo service install` | ボードを動かし続け、ログイン時に起動します。`uninstall` で削除します |
 | `kanzo mcp` | エージェント向けの MCP サーバーです。起動するのはあなたではなくエージェントです |
+| `kanzo connect` | このコンピューターにインストールされているコーディングエージェント（Claude Code、Codex、Gemini CLI）に Kanzo を追加します |
 | `kanzo share on` | ネットワーク上のほかのコンピューターとボードを共有します。`off` で共有を止めますが、ボードは動き続けます |
 | `kanzo join <ip>` | 別のコンピューターが共有しているボードを、このコンピューターのボードとエージェントから使います。`kanzo leave` で元に戻ります |
 | `kanzo sync` | ボードをコミットして pull または push します。`--repo <url>` でリポジトリを設定し、両方で変更があった場合は `--keep-local` または `--keep-remote` を指定します |

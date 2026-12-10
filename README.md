@@ -103,8 +103,15 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 > **Just ask your agent:** *"add Kanzo as your MCP server,"* then restart it.
 
 ```sh
+kanzo connect
+```
+
+It adds Kanzo to Claude Code, Codex and Gemini CLI, whichever are installed, each through its own command. Run it again any time: an agent that already has Kanzo is left alone. Or add it by hand:
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 Other MCP clients: run `kanzo mcp` (apps like Raycast need the full path, from `which kanzo`), or use the running board at `http://localhost:4242/mcp`.
@@ -285,6 +292,7 @@ From then on, choose Sync, or run `kanzo sync`, when you switch machines. It com
 | `kanzo` | Starts the board at http://localhost:4242 and opens it; `--port` for another port, `--no-open` to not open it |
 | `kanzo service install` | Keeps the board running and starts it at login; `uninstall` removes it |
 | `kanzo mcp` | The MCP server for agents: they start it, not you |
+| `kanzo connect` | Adds Kanzo to the coding agents installed here: Claude Code, Codex and Gemini CLI |
 | `kanzo share on` | Shares the board with the other computers on your network; `off` stops, while the board keeps running |
 | `kanzo join <ip>` | Uses the board another computer shares, from this one's board and agents; `kanzo leave` goes back |
 | `kanzo sync` | Commits the board and pulls or pushes it; `--repo <url>` sets the repo, `--keep-local` or `--keep-remote` when both sides changed |
