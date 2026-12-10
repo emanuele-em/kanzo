@@ -143,7 +143,7 @@ codex mcp add kanzo -- kanzo mcp                 # Codex
 
 ## アイデアをバックログに置いておく
 
-Settings で Backlog をオンにすると、エージェントが手を付けない列が追加されます。そのタスクを `todo` に移すまで、エージェントは触りません。
+Settings で Backlog をオンにすると、エージェントが手を付けない列が追加されます。そのタスクを `todo` に移すまで、エージェントは触りません。列の上部にある `+` でその列にタスクを作れるので、アイデアをそのままバックログに置けます。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">

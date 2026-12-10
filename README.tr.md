@@ -143,7 +143,7 @@ Tek bir `update_task` çağrısı görevi taşır ve `comment`'ini kaydeder; yor
 
 ## Fikirleri backlog'a park et
 
-Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; görevlerini `todo` sütununa taşıyana kadar orada bekler.
+Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; görevlerini `todo` sütununa taşıyana kadar orada bekler. Bir sütunun başındaki `+` o sütunda görev açar; böylece bir fikir doğrudan backlog'a gider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">
