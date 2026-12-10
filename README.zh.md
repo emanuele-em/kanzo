@@ -84,6 +84,7 @@ kanzo
 > [!TIP]
 > **直接告诉你的智能体：** *“把 kanzo#12 标记为人工任务，并把它的 URL 设为 github.com/acme/api/pull/482。”*
 
+- **从终端添加：** `kanzo add "Fix the login redirect"` 会把任务加到当前文件夹的 git 仓库所对应的项目里，和智能体的做法一样；如果这台电脑加入了共享看板，任务会加到共享看板上。用 `-p api` 指定项目。
 - **选择任务：** `⌘`-点击任务，或在看板空白处拖动，然后一起移动、加标签或删除。拖动其中一个，其余的会跟着移动。
 - **列表视图：** 列表图标会把同样的任务显示成可排序、可分组的行。
 - **人工任务：** 把任务标记为“人工”后，智能体会把它留给你。人物图标只显示这些任务。
@@ -296,6 +297,7 @@ Git 把令牌以明文保存在 `~/.git-credentials` 中，只有你的用户可
 | `kanzo` | 在 http://localhost:4242 启动并打开看板；`--port` 指定其他端口，`--no-open` 不打开 |
 | `kanzo service install` | 让看板保持运行并在登录时启动；`uninstall` 移除 |
 | `kanzo mcp` | 给智能体用的 MCP 服务器：由它们启动，不用你启动 |
+| `kanzo add "<title>"` | 把任务加到当前文件夹的 git 仓库所对应的项目里；`-p <project>` 指定其他项目，还有 `-d <description>`、`--tags bug,ui`、`--priority P1`、`--status doing`、`--waits-on api#12`、`--human` |
 | `kanzo share on` | 把看板共享给网络中的其他电脑；`off` 停止共享，看板继续运行 |
 | `kanzo join <ip>` | 让这台电脑的看板和智能体使用另一台电脑共享的看板；`kanzo leave` 退回 |
 | `kanzo sync` | 提交看板并拉取或推送；`--repo <url>` 设置仓库，两边都有改动时用 `--keep-local` 或 `--keep-remote` |

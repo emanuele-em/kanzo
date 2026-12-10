@@ -12,7 +12,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Extensions, Implementation,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig, ContentBlock, Extensions, Implementation,
     ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
@@ -53,12 +53,42 @@ const HTTP_INSTRUCTIONS: &str =
 const NO_PROJECTS: &str = "There are no projects yet. Create one with create_project.";
 
 pub async fn serve(home: Home) -> Result<()> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let (repos, remotes) = git_repos(&cwd);
-    let images = home.images();
-    let ctx = Ctx { home, cwd: Some(cwd), repos, remotes, images, host: Default::default() };
+    let ctx = Ctx::at(home, std::env::current_dir().unwrap_or_default());
     let server = Kanzo { ctx: Arc::new(ctx), tool_router: Kanzo::tools() };
     serve_stdio(server).await
+}
+
+/// `kanzo add`: a create_task call from the terminal, with the reply an agent gets.
+pub async fn add(home: Home, args: CreateTaskArgs) -> Result<String, String> {
+    add_at(home, std::env::current_dir().unwrap_or_default(), args).await
+}
+
+async fn add_at(home: Home, folder: PathBuf, args: CreateTaskArgs) -> Result<String, String> {
+    let ctx = Ctx::at(home, folder.clone());
+    // As for an agent's call: a computer that joined a shared board adds the task there.
+    if let Net::Joined(host) = Net::load(&ctx.home) {
+        let client = ClientConfig::new(Default::default(), Implementation::new("kanzo", env!("CARGO_PKG_VERSION")));
+        let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
+        let texts = [
+            ("title", Some(title)),
+            ("description", description),
+            ("project", project),
+            ("tags", tags),
+            ("status", status),
+            ("priority", priority),
+            ("waits_on", waits_on),
+        ];
+        // Only what was passed, as an agent sends it.
+        let mut args: serde_json::Map<_, _> =
+            texts.into_iter().filter_map(|(name, text)| Some((name.to_string(), text?.into()))).collect();
+        if let Some(human) = human {
+            args.insert("human".into(), human.into());
+        }
+        let mut upstream = share::Upstream::new(host, &folder, &ctx.repos, &ctx.images);
+        return upstream.call(client, "create_task", Some(args)).await;
+    }
+    let store = ctx.home.store().map_err(|e| e.to_string())?;
+    create_task(&ctx, &store, args).map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
@@ -100,6 +130,13 @@ struct Ctx {
 }
 
 impl Ctx {
+    /// For a process that sees the folder itself, like `kanzo mcp`.
+    fn at(home: Home, cwd: PathBuf) -> Self {
+        let (repos, remotes) = git_repos(&cwd);
+        let images = home.images();
+        Self { home, cwd: Some(cwd), repos, remotes, images, host: Default::default() }
+    }
+
     fn scope(&self, store: &Store, name: Option<&str>) -> store::Result<Option<Project>> {
         if name.is_some_and(|p| p.trim().eq_ignore_ascii_case("all")) {
             return Ok(None);
@@ -254,22 +291,22 @@ struct TaskArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct CreateTaskArgs {
-    title: String,
+pub struct CreateTaskArgs {
+    pub title: String,
     /// Markdown.
-    description: Option<String>,
+    pub description: Option<String>,
     /// Slug.
-    project: Option<String>,
+    pub project: Option<String>,
     /// Comma-separated.
-    tags: Option<String>,
+    pub tags: Option<String>,
     /// Column; defaults to todo.
-    status: Option<String>,
+    pub status: Option<String>,
     /// For the user, not for agents.
-    human: Option<bool>,
+    pub human: Option<bool>,
     /// P0 (highest) to P3.
-    priority: Option<String>,
+    pub priority: Option<String>,
     /// Tasks it waits on, like api#12.
-    waits_on: Option<String>,
+    pub waits_on: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -536,16 +573,7 @@ impl Kanzo {
         Parameters(args): Parameters<CreateTaskArgs>,
         ext: Extensions,
     ) -> Result<CallToolResult, ErrorData> {
-        Ok(self
-            .run_for(&ext, move |ctx, store| {
-                let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
-                let project = ctx.project(store, project.as_deref())?;
-                let status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-                let patch = TaskPatch { description, status, tags, human, priority, waits_on, ..Default::default() };
-                let t = store.create_task_in(project.id, &title, patch)?;
-                Ok(format!("Created {} in {}: {}{}", t.key(), t.status, t.title, waits_note(store, &t)?))
-            })
-            .await)
+        Ok(self.run_for(&ext, move |ctx, store| create_task(ctx, store, args)).await)
     }
 
     #[tool(description = "Change the fields you pass.")]
@@ -692,6 +720,16 @@ impl ServerHandler for Kanzo {
     }
 }
 
+/// What the create_task tool does, for `kanzo add` too.
+fn create_task(ctx: &Ctx, store: &Store, args: CreateTaskArgs) -> store::Result<String> {
+    let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
+    let project = ctx.project(store, project.as_deref())?;
+    let status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let patch = TaskPatch { description, status, tags, human, priority, waits_on, ..Default::default() };
+    let t = store.create_task_in(project.id, &title, patch)?;
+    Ok(format!("Created {} in {}: {}{}", t.key(), t.status, t.title, waits_note(store, &t)?))
+}
+
 fn shown(hidden: &[String], property: &str) -> bool {
     !hidden.iter().any(|p| p == property)
 }
@@ -820,16 +858,7 @@ mod tests {
 
     impl Agent {
         fn start(home: Home, folder: &std::path::Path) -> Self {
-            let images = home.images();
-            let ctx = Ctx {
-                home,
-                cwd: Some(folder.into()),
-                repos: Vec::new(),
-                remotes: Vec::new(),
-                images,
-                host: Default::default(),
-            };
-            let server = Kanzo { ctx: Arc::new(ctx), tool_router: Kanzo::tools() };
+            let server = Kanzo { ctx: Arc::new(Ctx::at(home, folder.into())), tool_router: Kanzo::tools() };
             let (ours, theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move { server.serve(tokio::io::split(theirs)).await.unwrap().waiting().await });
             let (read, write) = tokio::io::split(ours);
@@ -915,6 +944,90 @@ mod tests {
             meta["io.modelcontextprotocol/clientInfo"] = json!({ "name": name, "version": "1" });
         }
         meta
+    }
+
+    /// A folder whose git remote is `url`.
+    fn checkout(url: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [&["init", "--quiet"][..], &["remote", "add", "origin", url]] {
+            assert!(Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
+        }
+        dir
+    }
+
+    /// The arguments as `kanzo add` passes them.
+    fn parsed(args: Value) -> CreateTaskArgs {
+        serde_json::from_value(args).unwrap()
+    }
+
+    #[test]
+    fn kanzo_add_puts_a_task_in_the_project_of_the_folders_repo_and_replies_as_create_task_does() {
+        block_on(async {
+            let (_dir, home, _) = board();
+            home.store().unwrap().link_repo("api", "acme/api").unwrap();
+            let folder = checkout("git@github.com:acme/api.git");
+
+            let args = json!({ "title": " Fix the login redirect ", "description": null, "human": null });
+            let said = add_at(home.clone(), folder.path().into(), parsed(args)).await.unwrap();
+            assert_eq!(said, "Created api#2 in todo: Fix the login redirect");
+
+            let args = json!({ "title": "Fix it", "project": "api", "description": "details", "tags": "bug,ui",
+                               "priority": "p1", "status": " Doing ", "waits_on": "api#2", "human": true });
+            let mut agent = Agent::start(home.clone(), folder.path());
+            let reply = agent.send(call_message("create_task", args.clone(), stateless(None))).await.unwrap();
+            let said = add_at(home.clone(), folder.path().into(), parsed(args)).await.unwrap();
+            assert_eq!(said, text(&reply).replace("api#3", "api#4"));
+            assert!(said.starts_with("Created api#4 in doing: Fix it"), "{said}");
+            let store = home.store().unwrap();
+            let (theirs, ours) = (store.find_task("api#3").unwrap(), store.find_task("api#4").unwrap());
+            assert_eq!((ours.description.as_str(), ours.human, &ours.priority), ("details", true, &Some(1)));
+            assert_eq!((&ours.tags, &ours.priority, &ours.status), (&theirs.tags, &theirs.priority, &theirs.status));
+        });
+    }
+
+    #[test]
+    fn kanzo_add_refuses_what_create_task_refuses_in_the_same_words() {
+        block_on(async {
+            let (_dir, home, _) = board();
+            let folder = checkout("git@github.com:acme/web.git");
+            let mut agent = Agent::start(home.clone(), folder.path());
+            for args in [
+                json!({ "title": "Fix it" }),
+                json!({ "title": "  ", "project": "api" }),
+                json!({ "title": "Fix it", "project": "nope" }),
+                json!({ "title": "Fix it", "project": "api", "status": "later" }),
+                json!({ "title": "Fix it", "project": "api", "priority": "P9" }),
+            ] {
+                let reply = agent.send(call_message("create_task", args.clone(), stateless(None))).await.unwrap();
+                assert_eq!(reply["result"]["isError"], true, "{reply}");
+                let refused = add_at(home.clone(), folder.path().into(), parsed(args)).await.unwrap_err();
+                assert_eq!(refused, text(&reply));
+            }
+            assert!(home.store().unwrap().find_task("api#2").is_err());
+        });
+    }
+
+    #[test]
+    fn on_a_computer_that_joined_kanzo_add_puts_the_task_on_the_shared_board() {
+        block_on(async {
+            let (_host_dir, host, _) = board();
+            host.store().unwrap().link_repo("api", "acme/api").unwrap();
+            let port = shared(host.clone()).await;
+            let guest_dir = tempfile::tempdir().unwrap();
+            std::fs::write(guest_dir.path().join(share::FILE), format!("join 127.0.0.1:{port}\n")).unwrap();
+            let guest = Home::open(guest_dir.path().to_path_buf()).unwrap();
+            let folder = checkout("https://github.com/acme/api");
+
+            let args = json!({ "title": "Fix the login redirect", "project": null, "human": null });
+            let said = add_at(guest.clone(), folder.path().into(), parsed(args)).await.unwrap();
+            assert_eq!(said, "Created api#2 in todo: Fix the login redirect");
+            assert_eq!(host.store().unwrap().find_task("api#2").unwrap().title, "Fix the login redirect");
+            assert!(guest.store().unwrap().list_projects().unwrap().is_empty());
+
+            let refused =
+                add_at(guest, folder.path().into(), parsed(json!({ "title": "Fix it", "status": "later" }))).await;
+            assert!(refused.unwrap_err().contains("later"));
+        });
     }
 
     #[test]

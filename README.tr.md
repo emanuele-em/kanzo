@@ -87,6 +87,7 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 > [!TIP]
 > **Ajanına söylemen yeterli:** *"kanzo#12'yi human olarak işaretle ve URL'sini github.com/acme/api/pull/482 yap."*
 
+- **Terminalden:** `kanzo add "Fix the login redirect"`, bir ajanın yapacağı gibi, klasörün git reposuna bağlı projeye görev ekler; bu bilgisayar paylaşılan bir panoya katıldıysa oraya ekler. `-p api` projeyi seçer.
 - **Görev seçme:** `⌘` ile tıkla ya da panonun boş bir yerinde sürükle; sonra hepsini birlikte taşı, etiketle ya da sil. Birini sürüklersen diğerleri de peşinden gelir.
 - **Liste görünümü:** liste simgesi aynı görevleri sıralanıp gruplanabilen satırlar olarak gösterir.
 - **İnsan görevleri:** bir görevi Human olarak işaretlersen ajanlar onu sana bırakır. Kişi simgesi yalnızca bunları gösterir.
@@ -299,6 +300,7 @@ Git token'ı `~/.git-credentials` dosyasında, yalnızca senin kullanıcının o
 | `kanzo` | Panoyu http://localhost:4242 adresinde başlatır ve açar; başka port için `--port`, açmamak için `--no-open` |
 | `kanzo service install` | Panoyu çalışır tutar ve oturum açılınca başlatır; `uninstall` kaldırır |
 | `kanzo mcp` | Ajanlar için MCP sunucusu: onu sen değil, ajanlar başlatır |
+| `kanzo add "<başlık>"` | Bu klasörün git reposuna bağlı projeye görev ekler; başka proje için `-p <proje>`, ayrıca `-d <açıklama>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Panoyu ağındaki diğer bilgisayarlarla paylaşır; `off` paylaşımı durdurur, pano çalışmaya devam eder |
 | `kanzo join <ip>` | Başka bir bilgisayarın paylaştığı panoyu bu bilgisayarın panosundan ve ajanlarından kullanır; `kanzo leave` geri döner |
 | `kanzo sync` | Panoyu commit eder, pull ya da push yapar; `--repo <url>` repoyu ayarlar, iki taraf da değiştiyse `--keep-local` ya da `--keep-remote` |
