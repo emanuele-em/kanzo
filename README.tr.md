@@ -87,6 +87,7 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 > [!TIP]
 > **Ajanına söylemen yeterli:** *"kanzo#12'yi human olarak işaretle ve URL'sini github.com/acme/api/pull/482 yap."*
 
+- **Terminalden:** `kanzo add "Fix the login redirect"`, bir ajanın yapacağı gibi, klasörün git reposuna bağlı projeye görev ekler; bu bilgisayar paylaşılan bir panoya katıldıysa oraya ekler. `-p api` projeyi seçer.
 - **Görev seçme:** `⌘` ile tıkla ya da panonun boş bir yerinde sürükle; sonra hepsini birlikte taşı, etiketle ya da sil. Birini sürüklersen diğerleri de peşinden gelir.
 - **Liste görünümü:** liste simgesi aynı görevleri sıralanıp gruplanabilen satırlar olarak gösterir.
 - **İnsan görevleri:** bir görevi Human olarak işaretlersen ajanlar onu sana bırakır. Kişi simgesi yalnızca bunları gösterir.
@@ -150,7 +151,7 @@ Tek bir `update_task` çağrısı görevi taşır ve `comment`'ini kaydeder; yor
 
 ## Fikirleri backlog'a park et
 
-Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; görevlerini `todo` sütununa taşıyana kadar orada bekler.
+Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; görevlerini `todo` sütununa taşıyana kadar orada bekler. Bir sütunun başındaki `+` o sütunda görev açar; böylece bir fikir doğrudan backlog'a gider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">
@@ -288,6 +289,17 @@ Sırayla kullandığın makineler arasında panoyu taşımak için, sahibi oldu�
 
 Bundan sonra makine değiştirdiğinde Sync'i seç ya da `kanzo sync` çalıştır. Panoyu commit eder, pull ya da push yapar; pano ve ajanların çalışırken de güvenlidir. İki makine de panoyu değiştirdiyse Kanzo hangisinin kalacağını sorar. Başka bir repoya geçmek için Settings'te, Sync altında değiştir.
 
+**Tarayıcısı olmayan bir sunucuda** eşitlemeyi terminalden kur. Kanzo sunucunun kendi `git`'ini çalıştırır, bu yüzden önce git'e oturum açmanın bir yolunu ver:
+
+1. Boş özel repoyu herhangi bir bilgisayardan oluştur.
+2. Sunucuda birini seç:
+   - **SSH üzerinden bir deploy key.** `ssh-keygen -t ed25519` çalıştır ve her soruda Enter'a bas: pano parola yazamaz. GitHub'da reponun Settings'ini, sonra Deploy keys'i aç, `~/.ssh/id_ed25519.pub` dosyasının içeriğini ekle ve **Allow write access**'i işaretle. Anahtar yalnızca o repoyu açar. Reponun URL'si `git@github.com:sen/kanzo-data.git` olur.
+   - **HTTPS üzerinden bir token.** GitHub ayarlarında, Developer settings altında, yalnızca o repo için, **Contents** izni okuma ve yazma olan bir fine-grained personal access token oluştur. `git config --global credential.helper store` çalıştır; böylece git bir sonraki adımda yazdıklarını saklar. URL `https://github.com/sen/kanzo-data` olur.
+3. `kanzo sync --repo <url>` çalıştır. Git bir kez sorar: anahtarla github.com'a güvenilip güvenilmeyeceğini, token'la kullanıcı adını ve parolanı. Parola olarak token'ı yapıştır. Kanzo sonra panoyu push eder ya da repoda zaten bulunan panoyu nasıl kullanacağını söyler.
+4. Bundan sonra `kanzo sync` çalıştır ya da panoda Sync'i seç. İkisi de bir daha sormaz.
+
+Git token'ı `~/.git-credentials` dosyasında, yalnızca senin kullanıcının okuyabildiği düz metin olarak saklar. Token'ı asla URL'ye koyma: Kanzo URL'yi Settings'te gösterir.
+
 ## Komutlar
 
 | Komut | Ne yapar |
@@ -296,6 +308,7 @@ Bundan sonra makine değiştirdiğinde Sync'i seç ya da `kanzo sync` çalışt�
 | `kanzo service install` | Panoyu çalışır tutar ve oturum açılınca başlatır; `uninstall` kaldırır |
 | `kanzo mcp` | Ajanlar için MCP sunucusu: onu sen değil, ajanlar başlatır |
 | `kanzo connect` | Kanzo'yu bu bilgisayarda kurulu kodlama ajanlarına ekler: Claude Code, Codex ve Gemini CLI |
+| `kanzo add "<başlık>"` | Bu klasörün git reposuna bağlı projeye görev ekler; başka proje için `-p <proje>`, ayrıca `-d <açıklama>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Panoyu ağındaki diğer bilgisayarlarla paylaşır; `off` paylaşımı durdurur, pano çalışmaya devam eder |
 | `kanzo join <ip>` | Başka bir bilgisayarın paylaştığı panoyu bu bilgisayarın panosundan ve ajanlarından kullanır; `kanzo leave` geri döner |
 | `kanzo sync` | Panoyu commit eder, pull ya da push yapar; `--repo <url>` repoyu ayarlar, iki taraf da değiştiyse `--keep-local` ya da `--keep-remote` |

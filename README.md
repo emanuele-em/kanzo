@@ -84,6 +84,7 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 > [!TIP]
 > **Just ask your agent:** *"mark kanzo#12 as human, and set its URL to github.com/acme/api/pull/482."*
 
+- **From the terminal:** `kanzo add "Fix the login redirect"` adds a task to the project of the folder's git repo, as an agent would, on the shared board too if this computer joined one. `-p api` picks the project.
 - **Select tasks:** `⌘`-click them, or drag on empty board space, then move, tag or delete them together. Drag one and the rest follow.
 - **List view:** the list icon shows the same tasks as rows to sort and group.
 - **Human tasks:** mark a task Human and agents leave it to you. The person icon shows only those.
@@ -147,7 +148,7 @@ One `update_task` call moves a task and saves its `comment`, signed with the age
 
 ## Park ideas in a backlog
 
-Turn on Backlog in Settings for a column agents leave alone, until you move its tasks to `todo`.
+Turn on Backlog in Settings for a column agents leave alone, until you move its tasks to `todo`. The `+` at the top of a column starts a task there, so an idea goes straight to the backlog.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">
@@ -285,6 +286,17 @@ To carry the board between machines you use one at a time, a private git repo yo
 
 From then on, choose Sync, or run `kanzo sync`, when you switch machines. It commits the board and pulls or pushes it, and it's safe while the board and your agents are running. If both machines changed the board, Kanzo asks which one to keep. To move to another repo, change it in Settings, under Sync.
 
+**On a server with no browser,** set it up from a terminal. Kanzo runs the server's own `git`, so first give git a way to sign in:
+
+1. Create the empty private repo, from any computer.
+2. On the server, choose one:
+   - **A deploy key, over SSH.** Run `ssh-keygen -t ed25519` and press Enter at each question: the board can't type a passphrase. On GitHub, open the repo's Settings, then Deploy keys, add the contents of `~/.ssh/id_ed25519.pub` and tick **Allow write access**. The key opens that one repo. Its URL is `git@github.com:you/kanzo-data.git`.
+   - **A token, over HTTPS.** In your GitHub settings, under Developer settings, create a fine-grained personal access token for that one repo, with **Contents** set to read and write. Run `git config --global credential.helper store`, so git keeps what you type in the next step. The URL is `https://github.com/you/kanzo-data`.
+3. Run `kanzo sync --repo <url>`. Git asks once: with a key, whether to trust github.com, and with a token, for your username and password. Paste the token as the password. Kanzo then pushes the board, or tells you how to use the one already in the repo.
+4. From then on, run `kanzo sync`, or choose Sync on the board. Neither asks again.
+
+Git keeps the token in `~/.git-credentials`, as plain text only your user can read. Never put it in the URL: Kanzo shows the URL in Settings.
+
 ## Commands
 
 | Command | Does |
@@ -293,6 +305,7 @@ From then on, choose Sync, or run `kanzo sync`, when you switch machines. It com
 | `kanzo service install` | Keeps the board running and starts it at login; `uninstall` removes it |
 | `kanzo mcp` | The MCP server for agents: they start it, not you |
 | `kanzo connect` | Adds Kanzo to the coding agents installed here: Claude Code, Codex and Gemini CLI |
+| `kanzo add "<title>"` | Adds a task to the project of this folder's git repo; `-p <project>` for another, `-d <description>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Shares the board with the other computers on your network; `off` stops, while the board keeps running |
 | `kanzo join <ip>` | Uses the board another computer shares, from this one's board and agents; `kanzo leave` goes back |
 | `kanzo sync` | Commits the board and pulls or pushes it; `--repo <url>` sets the repo, `--keep-local` or `--keep-remote` when both sides changed |

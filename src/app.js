@@ -782,6 +782,8 @@ function renderColumns() {
         el("h2", {},
           statusIcon(status), tr(status),
           el("span", { class: "count" }),
+          // Starts a task in this column, so an idea for later goes straight to backlog.
+          status === "done" ? null : el("button", { class: "add", title: tr("New task"), "aria-label": tr("New task"), onclick: () => newTask(status) }, icon("plus")),
           collapsible ? el("button", { class: "collapse", onclick: (e) => { e.stopPropagation(); setCollapsed(status, !isCollapsed(status)); } }) : null),
         el("div", { class: "cards" }),
       );
@@ -1298,14 +1300,14 @@ function wireDrop(col, list, status) {
 const NEW_TITLE = "New task";
 let fresh = null;
 
-async function newTask() {
+async function newTask(status) {
   const { projects } = state.board;
   if (!projects.length) { toast(tr("Create a project first")); return; }
   const last = localStorageGet("kanzo.newTaskProject");
   const project = state.project !== "all" ? state.project
     : projects.some((p) => p.slug === last) ? last : projects[0].slug;
   try {
-    const task = await api("POST", "/tasks", { project, title: NEW_TITLE });
+    const task = await api("POST", "/tasks", { project, title: NEW_TITLE, status });
     await openTask(task.id);
     fresh = task.id;
     loadBoard();
@@ -1373,7 +1375,7 @@ function ask(message, { yes = tr("OK"), no = tr("Cancel"), onYes } = {}) {
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); answerAsk?.(true); });
 $("#ask-cancel").addEventListener("click", () => answerAsk?.(false));
 
-$("#new-task").addEventListener("click", newTask);
+$("#new-task").addEventListener("click", () => newTask());
 $("#human-only").addEventListener("click", () => setHumanOnly(!isHumanOnly()));
 let filterTimer;
 $("#filter").addEventListener("input", () => { clearTimeout(filterTimer); filterTimer = setTimeout(loadBoard, 120); });
