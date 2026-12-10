@@ -278,6 +278,17 @@ To carry the board between machines you use one at a time, a private git repo yo
 
 From then on, choose Sync, or run `kanzo sync`, when you switch machines. It commits the board and pulls or pushes it, and it's safe while the board and your agents are running. If both machines changed the board, Kanzo asks which one to keep. To move to another repo, change it in Settings, under Sync.
 
+**On a server with no browser,** set it up from a terminal. Kanzo runs the server's own `git`, so first give git a way to sign in:
+
+1. Create the empty private repo, from any computer.
+2. On the server, choose one:
+   - **A deploy key, over SSH.** Run `ssh-keygen -t ed25519` and press Enter at each question: the board can't type a passphrase. On GitHub, open the repo's Settings, then Deploy keys, add the contents of `~/.ssh/id_ed25519.pub` and tick **Allow write access**. The key opens that one repo. Its URL is `git@github.com:you/kanzo-data.git`.
+   - **A token, over HTTPS.** In your GitHub settings, under Developer settings, create a fine-grained personal access token for that one repo, with **Contents** set to read and write. Run `git config --global credential.helper store`, so git keeps what you type in the next step. The URL is `https://github.com/you/kanzo-data`.
+3. Run `kanzo sync --repo <url>`. Git asks once: with a key, whether to trust github.com, and with a token, for your username and password. Paste the token as the password. Kanzo then pushes the board, or tells you how to use the one already in the repo.
+4. From then on, run `kanzo sync`, or choose Sync on the board. Neither asks again.
+
+Git keeps the token in `~/.git-credentials`, as plain text only your user can read. Never put it in the URL: Kanzo shows the URL in Settings.
+
 ## Commands
 
 | Command | Does |

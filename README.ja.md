@@ -281,6 +281,17 @@ Pi では、`kanzo service install` を使うと再起動後もボードが動�
 
 それ以降は、マシンを切り替えるときに Sync を選ぶか、`kanzo sync` を実行してください。ボードをコミットして pull または push します。ボードやエージェントが動いている間でも安全です。両方のマシンでボードが変更されていた場合は、どちらを残すか Kanzo が確認します。別のリポジトリに切り替えるには、Settings の Sync で変更してください。
 
+**ブラウザのないサーバーでは、**ターミナルから設定します。Kanzo はサーバー自身の `git` を実行するので、まず git がサインインできるようにします。
+
+1. 任意のコンピューターから、空の非公開リポジトリを作成します。
+2. サーバーで、次のどちらかを選びます。
+   - **SSH でデプロイキーを使う。** `ssh-keygen -t ed25519` を実行し、すべての質問で Enter を押します。ボードはパスフレーズを入力できないためです。GitHub でリポジトリの Settings から Deploy keys を開き、`~/.ssh/id_ed25519.pub` の内容を追加して、**Allow write access** にチェックを入れます。このキーで開けるのは、そのリポジトリだけです。リポジトリの URL は `git@github.com:you/kanzo-data.git` です。
+   - **HTTPS でトークンを使う。** GitHub の設定の Developer settings で、そのリポジトリだけを対象に、**Contents** を読み取りと書き込みにした fine-grained personal access token を作成します。`git config --global credential.helper store` を実行して、次の手順で入力する内容を git が保存するようにします。URL は `https://github.com/you/kanzo-data` です。
+3. `kanzo sync --repo <url>` を実行します。git が一度だけ確認します。キーの場合は github.com を信頼するかどうか、トークンの場合はユーザー名とパスワードです。パスワードにはトークンを貼り付けます。その後 Kanzo がボードを push するか、リポジトリにすでにあるボードの使い方を案内します。
+4. それ以降は、`kanzo sync` を実行するか、ボードで Sync を選びます。どちらも再び確認することはありません。
+
+git はトークンを `~/.git-credentials` に、自分のユーザーだけが読める平文で保存します。トークンを URL に入れないでください。Kanzo は URL を Settings に表示します。
+
 ## コマンド
 
 | コマンド | 動作 |

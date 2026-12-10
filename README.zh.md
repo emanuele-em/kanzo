@@ -278,6 +278,17 @@ flowchart LR
 
 之后每次换电脑时，选择 Sync 或运行 `kanzo sync`。它会提交看板并拉取或推送，在看板和智能体运行时也能安全使用。如果两台电脑都改动了看板，Kanzo 会询问保留哪一个。要换一个仓库，请到设置的 Sync 中修改。
 
+**在没有浏览器的服务器上，**请在终端里设置。Kanzo 使用服务器自己的 `git`，所以先让 git 能够登录：
+
+1. 在任意一台电脑上新建空的私有仓库。
+2. 在服务器上，任选一种方式：
+   - **通过 SSH 使用部署密钥。**运行 `ssh-keygen -t ed25519`，每个问题都直接按回车：看板无法输入密码短语。在 GitHub 上打开该仓库的 Settings，进入 Deploy keys，添加 `~/.ssh/id_ed25519.pub` 的内容，并勾选 **Allow write access**。这把密钥只能访问这一个仓库。仓库 URL 是 `git@github.com:you/kanzo-data.git`。
+   - **通过 HTTPS 使用令牌。**在你的 GitHub 设置的 Developer settings 中，为这一个仓库创建一个 fine-grained personal access token，并把 **Contents** 设为读写。运行 `git config --global credential.helper store`，让 git 保存你在下一步输入的内容。仓库 URL 是 `https://github.com/you/kanzo-data`。
+3. 运行 `kanzo sync --repo <url>`。Git 只会询问一次：使用密钥时，询问是否信任 github.com；使用令牌时，询问用户名和密码。把令牌粘贴为密码。随后 Kanzo 会推送看板，或告诉你如何使用仓库中已有的看板。
+4. 之后运行 `kanzo sync`，或在看板上选择 Sync。两者都不会再询问。
+
+Git 把令牌以明文保存在 `~/.git-credentials` 中，只有你的用户可以读取。绝不要把令牌写进 URL：Kanzo 会在设置中显示这个 URL。
+
 ## 命令
 
 | 命令 | 作用 |
