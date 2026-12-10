@@ -84,6 +84,7 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 > [!TIP]
 > **Just ask your agent:** *"mark kanzo#12 as human, and set its URL to github.com/acme/api/pull/482."*
 
+- **From the terminal:** `kanzo add "Fix the login redirect"` adds a task to the project of the folder's git repo, as an agent would, on the shared board too if this computer joined one. `-p api` picks the project.
 - **Select tasks:** `⌘`-click them, or drag on empty board space, then move, tag or delete them together. Drag one and the rest follow.
 - **List view:** the list icon shows the same tasks as rows to sort and group.
 - **Human tasks:** mark a task Human and agents leave it to you. The person icon shows only those.
@@ -285,6 +286,7 @@ From then on, choose Sync, or run `kanzo sync`, when you switch machines. It com
 | `kanzo` | Starts the board at http://localhost:4242 and opens it; `--port` for another port, `--no-open` to not open it |
 | `kanzo service install` | Keeps the board running and starts it at login; `uninstall` removes it |
 | `kanzo mcp` | The MCP server for agents: they start it, not you |
+| `kanzo add "<title>"` | Adds a task to the project of this folder's git repo; `-p <project>` for another, `-d <description>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Shares the board with the other computers on your network; `off` stops, while the board keeps running |
 | `kanzo join <ip>` | Uses the board another computer shares, from this one's board and agents; `kanzo leave` goes back |
 | `kanzo sync` | Commits the board and pulls or pushes it; `--repo <url>` sets the repo, `--keep-local` or `--keep-remote` when both sides changed |
