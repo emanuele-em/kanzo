@@ -147,6 +147,17 @@ Turn on Backlog in Settings for a column agents leave alone, until you move its 
   <img alt="The board with the Backlog column on, left of Todo" src="docs/img/backlog-light.jpg">
 </picture>
 
+## Close a task without deleting it
+
+> [!TIP]
+> **Just ask your agent:** *"close kanzo#12, we won't do it."*
+
+Turn on Closed in Settings for a column after `done`, for tasks that won't be done. Deleting a task loses its comments and images; closing keeps them, and moving it to another column reopens it.
+
+- **Finished, like done:** a closed task doesn't block the tasks that wait on it, `next_task` never takes it, and its project doesn't count it as open.
+- **For agents:** `update_task` with status `closed`. `list_tasks` leaves closed tasks out, as it does done ones, until it's asked for `closed` or `all`.
+- **Only the newest:** the board loads the newest 50 closed tasks, with a button for the older ones, as it does for done.
+
 ## Make a task wait on others
 
 > [!TIP]
@@ -154,7 +165,7 @@ Turn on Backlog in Settings for a column agents leave alone, until you move its 
 
 - **Set it:** type in Waits on, in a task's panel, to find tasks in its project and pick them. Agents pass `waits_on`.
 - **Until those tasks are done:** `next_task` skips it, and its card is dimmed and says what it waits on. You can still move it yourself.
-- **What counts:** only `done`. A task in `review` still blocks.
+- **What counts:** only `done`, and `closed` if you turned that column on. A task in `review` still blocks.
 - **Find them:** filter by `is:waiting`.
 
 <picture>
