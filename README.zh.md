@@ -84,6 +84,7 @@ kanzo
 > [!TIP]
 > **直接告诉你的智能体：** *“把 kanzo#12 标记为人工任务，并把它的 URL 设为 github.com/acme/api/pull/482。”*
 
+- **从终端添加：** `kanzo add "Fix the login redirect"` 会把任务加到当前文件夹的 git 仓库所对应的项目里，和智能体的做法一样；如果这台电脑加入了共享看板，任务会加到共享看板上。用 `-p api` 指定项目。
 - **选择任务：** `⌘`-点击任务，或在看板空白处拖动，然后一起移动、加标签或删除。拖动其中一个，其余的会跟着移动。
 - **列表视图：** 列表图标会把同样的任务显示成可排序、可分组的行。
 - **人工任务：** 把任务标记为“人工”后，智能体会把它留给你。人物图标只显示这些任务。
@@ -103,8 +104,15 @@ kanzo
 > **直接告诉你的智能体：** *“把 Kanzo 添加为你的 MCP 服务器，”* 然后重启它。
 
 ```sh
+kanzo connect
+```
+
+它会把 Kanzo 添加到已安装的 Claude Code、Codex 和 Gemini CLI，每个都通过它自己的命令。可以随时再运行：已经有 Kanzo 的智能体不会被改动。也可以手动添加：
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 其他 MCP 客户端：运行 `kanzo mcp`（Raycast 这类应用需要完整路径，可通过 `which kanzo` 获取），或者使用运行中的看板地址 `http://localhost:4242/mcp`。
@@ -140,7 +148,7 @@ codex mcp add kanzo -- kanzo mcp                 # Codex
 
 ## 把想法放进暂存列
 
-在设置中打开“暂存列”，就会多出一列智能体不会碰的任务，直到你把它们移到 `todo`。
+在设置中打开“暂存列”，就会多出一列智能体不会碰的任务，直到你把它们移到 `todo`。点列顶部的 `+` 就在该列新建任务，想法可以直接放进暂存列。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">
@@ -289,6 +297,17 @@ flowchart LR
 
 之后每次换电脑时，选择 Sync 或运行 `kanzo sync`。它会提交看板并拉取或推送，在看板和智能体运行时也能安全使用。如果两台电脑都改动了看板，Kanzo 会询问保留哪一个。要换一个仓库，请到设置的 Sync 中修改。
 
+**在没有浏览器的服务器上，**请在终端里设置。Kanzo 使用服务器自己的 `git`，所以先让 git 能够登录：
+
+1. 在任意一台电脑上新建空的私有仓库。
+2. 在服务器上，任选一种方式：
+   - **通过 SSH 使用部署密钥。**运行 `ssh-keygen -t ed25519`，每个问题都直接按回车：看板无法输入密码短语。在 GitHub 上打开该仓库的 Settings，进入 Deploy keys，添加 `~/.ssh/id_ed25519.pub` 的内容，并勾选 **Allow write access**。这把密钥只能访问这一个仓库。仓库 URL 是 `git@github.com:you/kanzo-data.git`。
+   - **通过 HTTPS 使用令牌。**在你的 GitHub 设置的 Developer settings 中，为这一个仓库创建一个 fine-grained personal access token，并把 **Contents** 设为读写。运行 `git config --global credential.helper store`，让 git 保存你在下一步输入的内容。仓库 URL 是 `https://github.com/you/kanzo-data`。
+3. 运行 `kanzo sync --repo <url>`。Git 只会询问一次：使用密钥时，询问是否信任 github.com；使用令牌时，询问用户名和密码。把令牌粘贴为密码。随后 Kanzo 会推送看板，或告诉你如何使用仓库中已有的看板。
+4. 之后运行 `kanzo sync`，或在看板上选择 Sync。两者都不会再询问。
+
+Git 把令牌以明文保存在 `~/.git-credentials` 中，只有你的用户可以读取。绝不要把令牌写进 URL：Kanzo 会在设置中显示这个 URL。
+
 ## 命令
 
 | 命令 | 作用 |
@@ -296,6 +315,8 @@ flowchart LR
 | `kanzo` | 在 http://localhost:4242 启动并打开看板；`--port` 指定其他端口，`--no-open` 不打开 |
 | `kanzo service install` | 让看板保持运行并在登录时启动；`uninstall` 移除 |
 | `kanzo mcp` | 给智能体用的 MCP 服务器：由它们启动，不用你启动 |
+| `kanzo connect` | 把 Kanzo 添加到这台电脑上已安装的编程智能体：Claude Code、Codex 和 Gemini CLI |
+| `kanzo add "<title>"` | 把任务加到当前文件夹的 git 仓库所对应的项目里；`-p <project>` 指定其他项目，还有 `-d <description>`、`--tags bug,ui`、`--priority P1`、`--status doing`、`--waits-on api#12`、`--human` |
 | `kanzo share on` | 把看板共享给网络中的其他电脑；`off` 停止共享，看板继续运行 |
 | `kanzo join <ip>` | 让这台电脑的看板和智能体使用另一台电脑共享的看板；`kanzo leave` 退回 |
 | `kanzo sync` | 提交看板并拉取或推送；`--repo <url>` 设置仓库，两边都有改动时用 `--keep-local` 或 `--keep-remote` |

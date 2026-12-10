@@ -1,3 +1,4 @@
+mod connect;
 mod export;
 mod home;
 mod mcp;
@@ -20,7 +21,7 @@ use crate::home::Home;
 
 /// Self-hosted kanban for humans and agents.
 ///
-/// Run `kanzo` to open the board. Agents connect with `kanzo mcp`.
+/// Run `kanzo` to open the board, and `kanzo connect` to add it to your agents.
 #[derive(Parser)]
 #[command(name = "kanzo", version)]
 struct Cli {
@@ -44,6 +45,33 @@ struct Cli {
 enum Command {
     /// Run the MCP server on stdio (agents launch this, not you)
     Mcp,
+    /// Add Kanzo to every coding agent installed here (Claude Code, Codex, Gemini CLI)
+    Connect,
+    /// Add a task from the terminal, to the project of this folder's git repo
+    Add {
+        title: String,
+        /// Markdown
+        #[arg(long, short)]
+        description: Option<String>,
+        /// The project's slug, instead of this folder's
+        #[arg(long, short)]
+        project: Option<String>,
+        /// Comma-separated, like bug,ui
+        #[arg(long)]
+        tags: Option<String>,
+        /// Column [default: todo]
+        #[arg(long)]
+        status: Option<String>,
+        /// P0 (highest) to P3
+        #[arg(long)]
+        priority: Option<String>,
+        /// Tasks it waits on, like api#12
+        #[arg(long, value_name = "TASKS")]
+        waits_on: Option<String>,
+        /// For you, not for agents
+        #[arg(long)]
+        human: bool,
+    },
     /// Create the data folder; the first run does this too
     Init {
         /// Folder to create [default: the data folder]
@@ -148,6 +176,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         None => web::serve(home, !cli.no_open).await,
         Some(Command::Mcp) => mcp::serve(home).await,
+        Some(Command::Connect) => connect::connect(home.config.port),
+        Some(Command::Add { title, description, project, tags, status, priority, waits_on, human }) => {
+            // The arguments of an agent's create_task, so both go the same way.
+            let human = human.then_some(true);
+            let args = mcp::CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on };
+            println!("{}", mcp::add(home, args).await.map_err(anyhow::Error::msg)?);
+            Ok(())
+        }
         Some(Command::Init { .. }) => {
             println!("Kanzo data folder ready at {}", home.dir.display());
             Ok(())
