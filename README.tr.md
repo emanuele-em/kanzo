@@ -107,8 +107,15 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 > **Ajanına söylemen yeterli:** *"Kanzo'yu MCP sunucun olarak ekle,"* sonra ajanı yeniden başlat.
 
 ```sh
+kanzo connect
+```
+
+Kanzo'yu Claude Code, Codex ve Gemini CLI'dan kurulu olanlara, her birinin kendi komutuyla ekler. İstediğin zaman yeniden çalıştır: Kanzo'su olan ajana dokunmaz. Ya da elle ekle:
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 Diğer MCP istemcileri: `kanzo mcp` çalıştır (Raycast gibi uygulamalar `which kanzo` ile bulacağın tam yolu ister) ya da çalışan panonun `http://localhost:4242/mcp` adresini kullan.
@@ -300,6 +307,7 @@ Git token'ı `~/.git-credentials` dosyasında, yalnızca senin kullanıcının o
 | `kanzo` | Panoyu http://localhost:4242 adresinde başlatır ve açar; başka port için `--port`, açmamak için `--no-open` |
 | `kanzo service install` | Panoyu çalışır tutar ve oturum açılınca başlatır; `uninstall` kaldırır |
 | `kanzo mcp` | Ajanlar için MCP sunucusu: onu sen değil, ajanlar başlatır |
+| `kanzo connect` | Kanzo'yu bu bilgisayarda kurulu kodlama ajanlarına ekler: Claude Code, Codex ve Gemini CLI |
 | `kanzo add "<başlık>"` | Bu klasörün git reposuna bağlı projeye görev ekler; başka proje için `-p <proje>`, ayrıca `-d <açıklama>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Panoyu ağındaki diğer bilgisayarlarla paylaşır; `off` paylaşımı durdurur, pano çalışmaya devam eder |
 | `kanzo join <ip>` | Başka bir bilgisayarın paylaştığı panoyu bu bilgisayarın panosundan ve ajanlarından kullanır; `kanzo leave` geri döner |

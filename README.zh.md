@@ -104,8 +104,15 @@ kanzo
 > **直接告诉你的智能体：** *“把 Kanzo 添加为你的 MCP 服务器，”* 然后重启它。
 
 ```sh
+kanzo connect
+```
+
+它会把 Kanzo 添加到已安装的 Claude Code、Codex 和 Gemini CLI，每个都通过它自己的命令。可以随时再运行：已经有 Kanzo 的智能体不会被改动。也可以手动添加：
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 其他 MCP 客户端：运行 `kanzo mcp`（Raycast 这类应用需要完整路径，可通过 `which kanzo` 获取），或者使用运行中的看板地址 `http://localhost:4242/mcp`。
@@ -297,6 +304,7 @@ Git 把令牌以明文保存在 `~/.git-credentials` 中，只有你的用户可
 | `kanzo` | 在 http://localhost:4242 启动并打开看板；`--port` 指定其他端口，`--no-open` 不打开 |
 | `kanzo service install` | 让看板保持运行并在登录时启动；`uninstall` 移除 |
 | `kanzo mcp` | 给智能体用的 MCP 服务器：由它们启动，不用你启动 |
+| `kanzo connect` | 把 Kanzo 添加到这台电脑上已安装的编程智能体：Claude Code、Codex 和 Gemini CLI |
 | `kanzo add "<title>"` | 把任务加到当前文件夹的 git 仓库所对应的项目里；`-p <project>` 指定其他项目，还有 `-d <description>`、`--tags bug,ui`、`--priority P1`、`--status doing`、`--waits-on api#12`、`--human` |
 | `kanzo share on` | 把看板共享给网络中的其他电脑；`off` 停止共享，看板继续运行 |
 | `kanzo join <ip>` | 让这台电脑的看板和智能体使用另一台电脑共享的看板；`kanzo leave` 退回 |

@@ -1,3 +1,4 @@
+mod connect;
 mod export;
 mod home;
 mod mcp;
@@ -20,7 +21,7 @@ use crate::home::Home;
 
 /// Self-hosted kanban for humans and agents.
 ///
-/// Run `kanzo` to open the board. Agents connect with `kanzo mcp`.
+/// Run `kanzo` to open the board, and `kanzo connect` to add it to your agents.
 #[derive(Parser)]
 #[command(name = "kanzo", version)]
 struct Cli {
@@ -44,6 +45,8 @@ struct Cli {
 enum Command {
     /// Run the MCP server on stdio (agents launch this, not you)
     Mcp,
+    /// Add Kanzo to every coding agent installed here (Claude Code, Codex, Gemini CLI)
+    Connect,
     /// Add a task from the terminal, to the project of this folder's git repo
     Add {
         title: String,
@@ -173,6 +176,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         None => web::serve(home, !cli.no_open).await,
         Some(Command::Mcp) => mcp::serve(home).await,
+        Some(Command::Connect) => connect::connect(home.config.port),
         Some(Command::Add { title, description, project, tags, status, priority, waits_on, human }) => {
             // The arguments of an agent's create_task, so both go the same way.
             let human = human.then_some(true);

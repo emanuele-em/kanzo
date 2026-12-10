@@ -104,8 +104,15 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 > **Just ask your agent:** *"add Kanzo as your MCP server,"* then restart it.
 
 ```sh
+kanzo connect
+```
+
+It adds Kanzo to Claude Code, Codex and Gemini CLI, whichever are installed, each through its own command. Run it again any time: an agent that already has Kanzo is left alone. Or add it by hand:
+
+```sh
 claude mcp add kanzo --scope user -- kanzo mcp   # Claude Code
 codex mcp add kanzo -- kanzo mcp                 # Codex
+gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 ```
 
 Other MCP clients: run `kanzo mcp` (apps like Raycast need the full path, from `which kanzo`), or use the running board at `http://localhost:4242/mcp`.
@@ -297,6 +304,7 @@ Git keeps the token in `~/.git-credentials`, as plain text only your user can re
 | `kanzo` | Starts the board at http://localhost:4242 and opens it; `--port` for another port, `--no-open` to not open it |
 | `kanzo service install` | Keeps the board running and starts it at login; `uninstall` removes it |
 | `kanzo mcp` | The MCP server for agents: they start it, not you |
+| `kanzo connect` | Adds Kanzo to the coding agents installed here: Claude Code, Codex and Gemini CLI |
 | `kanzo add "<title>"` | Adds a task to the project of this folder's git repo; `-p <project>` for another, `-d <description>`, `--tags bug,ui`, `--priority P1`, `--status doing`, `--waits-on api#12`, `--human` |
 | `kanzo share on` | Shares the board with the other computers on your network; `off` stops, while the board keeps running |
 | `kanzo join <ip>` | Uses the board another computer shares, from this one's board and agents; `kanzo leave` goes back |
