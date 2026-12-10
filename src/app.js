@@ -783,8 +783,8 @@ function renderColumns() {
         el("h2", {},
           statusIcon(status), tr(status),
           el("span", { class: "count" }),
-          // Starts a task in this column, so an idea for later goes straight to backlog.
-          status === "done" ? null : el("button", { class: "add", title: tr("New task"), "aria-label": tr("New task"), onclick: () => newTask(status) }, icon("plus")),
+          // Starts a task in this column, so an idea for later goes straight to backlog. A new task is never finished.
+          status === "done" || status === "closed" ? null : el("button", { class: "add", title: tr("New task"), "aria-label": tr("New task"), onclick: () => newTask(status) }, icon("plus")),
           collapsible ? el("button", { class: "collapse", onclick: (e) => { e.stopPropagation(); setCollapsed(status, !isCollapsed(status)); } }) : null),
         el("div", { class: "cards" }),
       );

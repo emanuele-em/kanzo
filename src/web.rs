@@ -1601,7 +1601,7 @@ mod tests {
             let later = r#"{"project":"api","title":"later","status":"backlog"}"#;
             assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "400", "no backlog column yet");
 
-            home.store().unwrap().set_backlog(true).unwrap();
+            home.store().unwrap().set_column(store::BACKLOG, true).unwrap();
             assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "200");
             assert_eq!(status(&home, Net::Private, &[], None, post, r#"{"project":"api","title":"now"}"#).await, "200");
             let (_, board) = get_from(&home, "/api/board").await;
