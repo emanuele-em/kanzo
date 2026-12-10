@@ -27,7 +27,7 @@ use crate::home::Home;
 use crate::share::{self, Net};
 use crate::store::{self, Error, Project, Store, Task, TaskPatch, short_time};
 
-/// An old board has thousands of done tasks.
+/// An old board has thousands of done tasks, and closed ones pile up the same way.
 const DONE_LISTED: usize = 20;
 
 macro_rules! instructions {
@@ -482,7 +482,6 @@ impl Kanzo {
                     let found: HashSet<i64> = store.search_for_agent(filter)?.into_iter().map(|t| t.id).collect();
                     tasks.retain(|t| found.contains(&t.id));
                 }
-                let done = store::DONE;
                 let properties = store.hidden_properties()?;
                 let mut out = String::new();
                 let mut people = 0;
@@ -505,10 +504,12 @@ impl Kanzo {
                         store::tasks(people)
                     );
                 }
-                if hidden > 0 && status.is_none() {
-                    let _ = writeln!(out, "({hidden} {done} not shown; pass status \"{done}\" or \"all\")");
-                } else if hidden > 0 {
-                    let _ = writeln!(out, "({hidden} older {done} not shown)");
+                for (hidden, done) in hidden.into_iter().zip(store::FINISHED) {
+                    if hidden > 0 && status.is_none() {
+                        let _ = writeln!(out, "({hidden} {done} not shown; pass status \"{done}\" or \"all\")");
+                    } else if hidden > 0 {
+                        let _ = writeln!(out, "({hidden} older {done} not shown)");
+                    }
                 }
                 out.pop();
                 Ok(out)
@@ -915,6 +916,35 @@ mod tests {
             meta["io.modelcontextprotocol/clientInfo"] = json!({ "name": name, "version": "1" });
         }
         meta
+    }
+
+    #[test]
+    fn agents_close_a_task_once_the_board_has_the_column() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let mut call = async |name: &str, args: Value| -> String {
+                let params = json!({ "name": name, "arguments": args, "_meta": stateless(None) });
+                let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+                let reply = agent.send(message).await.unwrap();
+                reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+            };
+            let close = json!({ "id": task.key(), "status": "closed" });
+            let refused = call("update_task", close.clone()).await;
+            assert!(refused.contains("use one of: todo, doing, review, done"), "{refused}");
+            assert!(!refused.contains("closed,"), "{refused}");
+
+            home.store().unwrap().set_column(store::CLOSED, true).unwrap();
+            assert_eq!(call("update_task", close).await, "Updated api#1, todo -> closed: Ship it");
+            let open = call("list_tasks", json!({ "project": "api" })).await;
+            assert_eq!(open, "No tasks in api.\n(1 closed not shown; pass status \"closed\" or \"all\")");
+            assert_eq!(
+                call("list_tasks", json!({ "project": "api", "status": "closed" })).await,
+                "api#1 [closed] Ship it"
+            );
+            assert_eq!(call("list_tasks", json!({ "project": "api", "status": "done" })).await, "No tasks in api.");
+            assert_eq!(call("next_task", json!({ "project": "api" })).await, "Nothing in todo for api.");
+        });
     }
 
     #[test]
