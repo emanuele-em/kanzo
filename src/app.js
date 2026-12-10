@@ -253,7 +253,8 @@ function statusStep(status) {
 }
 
 function statusColor(status) {
-  const i = state.board ? statusStep(status) : 0;
+  // Closed is grey like a column not started, not the next colour after done.
+  const i = state.board && status !== "closed" ? statusStep(status) : 0;
   return STATUS_COLORS[Math.max(i, 0) % STATUS_COLORS.length];
 }
 
@@ -265,7 +266,7 @@ function statusIcon(status) {
   let inside = "";
   if (f >= 1) {
     inside = `<circle cx="7" cy="7" r="6" fill="${color}"/>` +
-      '<path d="m4.4 7.2 1.8 1.8 3.4-3.6" fill="none" stroke="var(--bg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
+      `<path d="${status === "closed" ? "m4.8 4.8 4.4 4.4m0-4.4-4.4 4.4" : "m4.4 7.2 1.8 1.8 3.4-3.6"}" fill="none" stroke="var(--bg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
   } else if (f > 0) {
     const r = 3.4, a = f * 2 * Math.PI;
     const x = (7 + r * Math.sin(a)).toFixed(2), y = (7 - r * Math.cos(a)).toFixed(2);
@@ -777,13 +778,13 @@ function renderColumns() {
   if (state.layout !== layout) {
     state.layout = layout;
     columns.replaceChildren(...statuses.map((status) => {
-      const collapsible = status === "backlog" || status === "done";
+      const collapsible = ["backlog", "done", "closed"].includes(status);
       const col = el("section", { class: "column", "data-status": status },
         el("h2", {},
           statusIcon(status), tr(status),
           el("span", { class: "count" }),
-          // Starts a task in this column, so an idea for later goes straight to backlog.
-          status === "done" ? null : el("button", { class: "add", title: tr("New task"), "aria-label": tr("New task"), onclick: () => newTask(status) }, icon("plus")),
+          // Starts a task in this column, so an idea for later goes straight to backlog. A new task is never finished.
+          status === "done" || status === "closed" ? null : el("button", { class: "add", title: tr("New task"), "aria-label": tr("New task"), onclick: () => newTask(status) }, icon("plus")),
           collapsible ? el("button", { class: "collapse", onclick: (e) => { e.stopPropagation(); setCollapsed(status, !isCollapsed(status)); } }) : null),
         el("div", { class: "cards" }),
       );
@@ -803,21 +804,22 @@ function renderColumns() {
   $("#filter").classList.toggle("on", query.length > 0);
   // Filtered, the server's count of older done tasks says nothing about human ones.
   const filtered = humanOnly || query.length > 0;
-  const hiddenDone = state.allDone ? 0 : state.board.done_hidden || 0;
-  const more = hiddenDone
-    ? el("button", { class: "ghost more", onclick: () => { state.allDone = true; loadBoard(); } },
-         filtered ? tr("Show older") : tr("Show {0} older", hiddenDone))
-    : null;
+  // Only done and closed leave older tasks out.
+  const hidden = (status) => (state.allDone ? 0 : state.board[status + "_hidden"] || 0);
+  const more = (older) => older
+    ? [el("button", { class: "ghost more", onclick: () => { state.allDone = true; loadBoard(); } },
+          filtered ? tr("Show older") : tr("Show {0} older", older))]
+    : [];
   if (inList) {
-    renderList(tasks.filter((t) => !humanOnly || t.human), all, more);
+    renderList(tasks.filter((t) => !humanOnly || t.human), all, more(hidden("done") + hidden("closed")));
   } else {
     for (const status of statuses) {
       const col = columns.querySelector(`[data-status="${CSS.escape(status)}"]`);
       const mine = tasks.filter((t) => t.status === status && (!humanOnly || t.human));
-      const last = status === statuses[statuses.length - 1];
-      const count = mine.length + (!last || filtered ? 0 : hiddenDone);
+      const older = hidden(status);
+      const count = mine.length + (filtered ? 0 : older);
       col.querySelector("h2 .count").textContent = count ? String(count) : "";
-      col.querySelector(".cards").replaceChildren(...(last && more ? [more] : []), ...mine.map((t) => card(t, all)));
+      col.querySelector(".cards").replaceChildren(...more(older), ...mine.map((t) => card(t, all)));
     }
   }
   highlight("filter", inList ? $("#list") : columns, wordsOf(query));
@@ -862,7 +864,7 @@ function renderList(tasks, all, more) {
   $("#list").replaceChildren(...names.flatMap((g) => !groups.get(g).length ? [] : [
     group ? el("h2", { style: group === "status" ? "text-transform:capitalize" : null }, g || (group === "priority" ? tr("No priority") : "No tag"), el("span", { class: "count" }, String(groups.get(g).length))) : null,
     ...groups.get(g).map((t) => card(t, all, true)),
-  ]).filter(Boolean), ...(more ? [more] : []));
+  ]).filter(Boolean), ...more);
 }
 
 function showSelection() {
@@ -1781,7 +1783,7 @@ async function findWaits() {
   const { id, project } = panelTask;
   const request = ++waitRequest;
   try {
-    const found = await api("GET", "/search?q=" + encodeURIComponent(`project:${project} -status:done ${words}`));
+    const found = await api("GET", "/search?q=" + encodeURIComponent(`project:${project} -status:done -status:closed ${words}`));
     if (request !== waitRequest) return;
     waitResults = found.filter((t) => t.id !== id && !parts.includes(key(t))).slice(0, 8);
     waitSelected = 0;
@@ -2327,6 +2329,7 @@ $("#settings").addEventListener("click", toggleSettingsMenu);
 function openSettings(section = "board") {
   closeMenu();
   $("#settings-backlog").checked = state.board?.statuses.includes("backlog") ?? false;
+  $("#settings-closed").checked = state.board?.statuses.includes("closed") ?? false;
   // A board on an older version sends no events_kept.
   $("#settings-events-kept").value = state.board?.events_kept ?? 1000;
   $("#settings-notify-row").hidden = !canNotify();
@@ -2379,6 +2382,7 @@ async function saveSetting(box, fields) {
   } catch (err) { box.checked = !box.checked; toast(err.message); }
 }
 $("#settings-backlog").addEventListener("change", (e) => saveSetting(e.target, { backlog: e.target.checked }));
+$("#settings-closed").addEventListener("change", (e) => saveSetting(e.target, { closed: e.target.checked }));
 $("#settings-events-kept").addEventListener("change", async (e) => {
   try {
     await api("PATCH", "/settings", { events_kept: Number(e.target.value) });

@@ -345,6 +345,13 @@ pub const DONE: &str = STATUSES[3];
 
 pub const BACKLOG: &str = "backlog";
 
+/// Put aside without being done. A column after done, once Settings turns it on.
+pub const CLOSED: &str = "closed";
+
+/// A task there is no longer open: nothing waits on it, and its project doesn't count it.
+/// The SQL below names the two too, and the list relies on closed sorting before done.
+pub const FINISHED: [&str; 2] = [DONE, CLOSED];
+
 /// What a task shows besides its id, title and status; each can be turned off in Settings.
 const PROPERTIES: [&str; 10] =
     ["description", "priority", "tags", "url", "human", "waiting", "created", "updated", "comments", "images"];
@@ -371,11 +378,13 @@ impl Store {
         // when a board loses power.
         conn.pragma_update_and_check(None, "journal_mode", "TRUNCATE", |_| Ok(()))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        // Before the first migration there is no meta table, and so no backlog.
-        let backlog = conn
-            .query_row("SELECT value FROM meta WHERE key = 'backlog'", [], |r| r.get::<_, String>(0))
-            .is_ok_and(|v| v == "1");
-        let statuses = backlog.then_some(BACKLOG).into_iter().chain(STATUSES).map(String::from).collect();
+        // Before the first migration there is no meta table, and so neither column.
+        let on = |column| {
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", [column], |r| r.get::<_, String>(0))
+                .is_ok_and(|v| v == "1")
+                .then_some(column)
+        };
+        let statuses = on(BACKLOG).into_iter().chain(STATUSES).chain(on(CLOSED)).map(String::from).collect();
         Ok(Self { conn, statuses, _lock: lock })
     }
 
@@ -383,15 +392,16 @@ impl Store {
         &self.statuses
     }
 
-    pub fn set_backlog(&self, on: bool) -> Result<()> {
+    /// Turns `BACKLOG` or `CLOSED` on or off.
+    pub fn set_column(&self, column: &str, on: bool) -> Result<()> {
         self.write(|c| {
-            let left: i64 = c.query_row("SELECT count(*) FROM tasks WHERE status = ?1", [BACKLOG], |r| r.get(0))?;
+            let left: i64 = c.query_row("SELECT count(*) FROM tasks WHERE status = ?1", [column], |r| r.get(0))?;
             if !on && left > 0 {
-                return Err(Error::Invalid(format!("move the {left} {} out of backlog first", tasks(left))));
+                return Err(Error::Invalid(format!("move the {left} {} out of {column} first", tasks(left))));
             }
             c.execute(
-                "INSERT INTO meta (key, value) VALUES ('backlog', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [if on { "1" } else { "0" }],
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [column, if on { "1" } else { "0" }],
             )?;
             // Other open boards redraw their columns.
             c.execute("UPDATE meta SET value = value + 1 WHERE key = 'changes'", [])?;
@@ -620,7 +630,7 @@ impl Store {
     const PROJECT_SELECT: &str = "SELECT p.id, p.slug, p.name,
             (SELECT group_concat(repo, ',' ORDER BY r.rowid) FROM project_repos r WHERE r.project_id = p.id),
             p.color, p.created_at,
-            (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status <> ?1),
+            (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status <> ?1 AND t.status <> 'closed'),
             (SELECT count(*) FROM tasks t WHERE t.project_id = p.id),
             (SELECT group_concat('https://' || coalesce(host, 'github.com') || '/' || repo, ',' ORDER BY r.rowid)
              FROM project_repos r WHERE r.project_id = p.id),
@@ -859,7 +869,7 @@ impl Store {
     fn add_waiting(&self, tasks: &mut [Task]) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT w.task_id, w.waits_on_id FROM task_waits w JOIN tasks b ON b.id = w.waits_on_id
-             WHERE b.status <> 'done' ORDER BY w.waits_on_id",
+             WHERE b.status <> 'done' AND b.status <> 'closed' ORDER BY w.waits_on_id",
         )?;
         let mut rows = stmt.query([])?;
         let mut waiting: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -878,28 +888,32 @@ impl Store {
         Ok(self.list_tasks_keeping_done(project_id, status, None)?.0)
     }
 
-    /// The list in two halves, so each one searches an index and a long done history isn't
-    /// read. `< done OR > done` keeps a task whose status is no longer a column, as `<> done`
-    /// did. With `keep`, the newest `?4` done tasks; without, every one. With a project, its
-    /// done tasks come from `tasks_by_project_status`; `?1 IS NULL OR` would keep SQLite off it.
-    fn list_sql(keep: bool, project: bool) -> String {
+    /// The list in parts, so each one searches an index and a long done or closed history
+    /// isn't read. The ranges around done, and around closed when it is a column, keep a task
+    /// whose status is no longer a column, as `<> done` did. With `keep`, the newest `?3`
+    /// tasks of each; without, every one. With a project, they come from
+    /// `tasks_by_project_status`; `?1 IS NULL OR` would keep SQLite off it.
+    fn list_sql(keep: bool, project: bool, closed: bool) -> String {
         let in_project = if project { "project_id = ?1" } else { "?1 IS NULL" };
-        let done_tasks = match (keep, project) {
+        let finished = |status| match (keep, project) {
             (true, _) => format!(
-                "t.id IN (SELECT id FROM tasks WHERE {in_project} AND status = ?3 ORDER BY position DESC LIMIT ?4)"
+                "t.id IN (SELECT id FROM tasks WHERE {in_project} AND status = '{status}' ORDER BY position DESC LIMIT ?3)"
             ),
-            (false, true) => "t.project_id = ?1 AND t.status = ?3".to_string(),
-            (false, false) => "?1 IS NULL AND t.status = ?3".to_string(),
+            (false, true) => format!("t.project_id = ?1 AND t.status = '{status}'"),
+            (false, false) => format!("?1 IS NULL AND t.status = '{status}'"),
         };
-        format!(
-            "SELECT * FROM (
-               {select} WHERE (?1 IS NULL OR t.project_id = ?1) AND (?2 IS NULL OR t.status = ?2)
-                 AND (t.status < ?3 OR t.status > ?3)
-               UNION ALL
-               {select} WHERE (?2 IS NULL OR t.status = ?2) AND {done_tasks}
-             ) ORDER BY position",
-            select = Self::TASK_SELECT
-        )
+        let open = if closed {
+            "t.status < 'closed' OR (t.status > 'closed' AND t.status < 'done') OR t.status > 'done'"
+        } else {
+            "t.status < 'done' OR t.status > 'done'"
+        };
+        let mut parts = vec![format!("(?1 IS NULL OR t.project_id = ?1) AND ({open})"), finished(DONE)];
+        if closed {
+            parts.push(finished(CLOSED));
+        }
+        let select = format!("{} WHERE (?2 IS NULL OR t.status = ?2) AND ", Self::TASK_SELECT);
+        let parts: Vec<_> = parts.iter().map(|tasks| format!("{select}{tasks}")).collect();
+        format!("SELECT * FROM ({}) ORDER BY position", parts.join(" UNION ALL "))
     }
 
     /// Two queries, not one with `?2 IS NULL OR`, so each counts from an index alone: one that
@@ -907,33 +921,38 @@ impl Store {
     const DONE_COUNT: &str = "SELECT count(*) FROM tasks WHERE status = ?1";
     const DONE_IN_PROJECT: &str = "SELECT count(*) FROM tasks WHERE status = ?1 AND project_id = ?2";
 
-    /// The done column only grows, so only its newest `keep_done` tasks are read.
+    /// The done and closed columns only grow, so only the newest `keep_done` tasks of each
+    /// are read. Also returns how many of each, in the order of `FINISHED`, were left out.
     pub fn list_tasks_keeping_done(
         &self,
         project_id: Option<i64>,
         status: Option<&str>,
         keep_done: Option<usize>,
-    ) -> Result<(Vec<Task>, usize)> {
-        let done = DONE;
-        let mut stmt = self.conn.prepare(&Self::list_sql(keep_done.is_some(), project_id.is_some()))?;
+    ) -> Result<(Vec<Task>, [usize; 2])> {
+        // A board without the column pays nothing for it.
+        let closed = self.statuses().iter().any(|s| s == CLOSED);
+        let mut stmt = self.conn.prepare(&Self::list_sql(keep_done.is_some(), project_id.is_some(), closed))?;
         let rows = match keep_done {
-            Some(keep) => stmt.query_map(params![project_id, status, done, keep as i64], Self::task_row)?,
-            None => stmt.query_map(params![project_id, status, done], Self::task_row)?,
+            Some(keep) => stmt.query_map(params![project_id, status, keep as i64], Self::task_row)?,
+            None => stmt.query_map(params![project_id, status], Self::task_row)?,
         };
         let mut tasks: Vec<Task> = rows.collect::<rusqlite::Result<_>>()?;
         self.add_waiting(&mut tasks)?;
         let column = |t: &Task| self.statuses().iter().position(|s| *s == t.status).unwrap_or(usize::MAX);
         tasks.sort_by_key(column);
-        let hidden = match keep_done {
-            Some(keep) if status.is_none_or(|s| s == done) => {
+        let mut hidden = [0; 2];
+        for (hidden, finished) in hidden.iter_mut().zip(FINISHED) {
+            if let Some(keep) = keep_done
+                && status.is_none_or(|s| s == finished)
+                && (closed || finished == DONE)
+            {
                 let all: i64 = match project_id {
-                    Some(id) => self.conn.query_row(Self::DONE_IN_PROJECT, params![done, id], |r| r.get(0))?,
-                    None => self.conn.query_row(Self::DONE_COUNT, [done], |r| r.get(0))?,
+                    Some(id) => self.conn.query_row(Self::DONE_IN_PROJECT, params![finished, id], |r| r.get(0))?,
+                    None => self.conn.query_row(Self::DONE_COUNT, [finished], |r| r.get(0))?,
                 };
-                usize::try_from(all).unwrap_or(0).saturating_sub(keep)
+                *hidden = usize::try_from(all).unwrap_or(0).saturating_sub(keep);
             }
-            _ => 0,
-        };
+        }
         Ok((tasks, hidden))
     }
 
@@ -972,7 +991,7 @@ impl Store {
         // SQLite reads a negative LIMIT as no limit.
         let limit = limit.map_or(-1, |n| n as i64);
         let sql = format!(
-            "{} WHERE 1{} ORDER BY t.status = ?1, t.updated_at DESC, t.id DESC LIMIT {limit}",
+            "{} WHERE 1{} ORDER BY t.status = ?1 OR t.status = 'closed', t.updated_at DESC, t.id DESC LIMIT {limit}",
             Self::TASK_SELECT,
             filter.sql
         );
@@ -993,7 +1012,12 @@ impl Store {
             .query_row([id], Self::task_row)
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("no task #{id}")))?;
-        task.waiting_on = self.task_links(id, false)?.into_iter().filter(|t| t.status != DONE).map(|t| t.id).collect();
+        task.waiting_on = self
+            .task_links(id, false)?
+            .into_iter()
+            .filter(|t| !FINISHED.contains(&t.status.as_str()))
+            .map(|t| t.id)
+            .collect();
         Ok(task)
     }
 
@@ -1525,7 +1549,7 @@ const COMMENT_COUNT: &str = "(SELECT count(*) FROM comments WHERE task_id = t.id
 const IMAGE_COUNT: &str = "(SELECT count(*) FROM images WHERE task_id = t.id)";
 /// Computed, never stored: reopening a task blocks what waits on it again, with nothing to keep in step.
 const WAITING: &str = "EXISTS (SELECT 1 FROM task_waits w JOIN tasks b ON b.id = w.waits_on_id
-    WHERE w.task_id = t.id AND b.status <> 'done')";
+    WHERE w.task_id = t.id AND b.status <> 'done' AND b.status <> 'closed')";
 const QUALIFIERS: [&str; 16] = [
     "tag",
     "status",
@@ -2421,20 +2445,21 @@ mod tests {
             s.move_task(t.id, "done", None).unwrap();
         }
         let (tasks, hidden) = s.list_tasks_keeping_done(None, None, Some(2)).unwrap();
-        assert_eq!((titles(&tasks), hidden), (vec!["open", "d3", "d4"], 2));
+        assert_eq!((titles(&tasks), hidden), (vec!["open", "d3", "d4"], [2, 0]));
         let (tasks, hidden) = s.list_tasks_keeping_done(Some(p.id), Some("done"), Some(0)).unwrap();
-        assert_eq!((tasks.len(), hidden), (0, 4));
-        assert_eq!(s.list_tasks_keeping_done(None, Some("todo"), Some(0)).unwrap().1, 0);
+        assert_eq!((tasks.len(), hidden), (0, [4, 0]));
+        assert_eq!(s.list_tasks_keeping_done(None, Some("todo"), Some(0)).unwrap().1, [0, 0]);
         let (all, hidden) = s.list_tasks_keeping_done(None, None, None).unwrap();
-        assert_eq!((titles(&all), hidden), (vec!["open", "d1", "d2", "d3", "d4"], 0));
+        assert_eq!((titles(&all), hidden), (vec!["open", "d1", "d2", "d3", "d4"], [0, 0]));
     }
 
     #[test]
     fn a_status_that_is_no_longer_a_column_is_still_listed() {
-        let (_dir, s) = store();
+        let (dir, s) = store();
         let p = s.create_project("api", "", None).unwrap();
-        // One sorts before done and one after, as the list reads the two sides of it apart.
-        for status in ["archive", "zzz"] {
+        // One sorts before closed, one between it and done and one after, as the list reads
+        // each side of the two apart. Closed itself is no column until Settings turns it on.
+        for status in ["archive", "closed", "cut", "zzz"] {
             let t = s.create_task(p.id, status, "").unwrap();
             s.conn.execute("UPDATE tasks SET status = ?1 WHERE id = ?2", params![status, t.id]).unwrap();
         }
@@ -2442,35 +2467,49 @@ mod tests {
         s.move_task(d.id, "done", None).unwrap();
         for keep in [Some(5), None] {
             let (tasks, _) = s.list_tasks_keeping_done(None, None, keep).unwrap();
-            assert_eq!(titles(&tasks), vec!["d", "archive", "zzz"], "{keep:?}");
+            assert_eq!(titles(&tasks), vec!["d", "archive", "closed", "cut", "zzz"], "{keep:?}");
+        }
+        s.set_column(CLOSED, true).unwrap();
+        let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
+        for keep in [Some(5), None] {
+            let (tasks, _) = s.list_tasks_keeping_done(None, None, keep).unwrap();
+            assert_eq!(titles(&tasks), vec!["d", "closed", "archive", "cut", "zzz"], "{keep:?}");
         }
     }
 
     #[test]
     fn the_list_reads_no_whole_table() {
         let (_dir, s) = store();
-        for (keep, project) in [(true, false), (false, false), (true, true), (false, true)] {
-            let sql = format!("EXPLAIN QUERY PLAN {}", Store::list_sql(keep, project));
+        for (keep, project, closed) in [(true, false), (false, false), (true, true), (false, true)]
+            .into_iter()
+            .flat_map(|(k, p)| [(k, p, false), (k, p, true)])
+        {
+            let sql = format!("EXPLAIN QUERY PLAN {}", Store::list_sql(keep, project, closed));
             let mut stmt = s.conn.prepare(&sql).unwrap();
             let id = project.then_some(1);
             let detail = |r: &Row| r.get::<_, String>(3);
             let plan: Vec<String> = if keep {
-                stmt.query_map(params![id, None::<String>, DONE, 50], detail)
+                stmt.query_map(params![id, None::<String>, 50], detail)
             } else {
-                stmt.query_map(params![id, None::<String>, DONE], detail)
+                stmt.query_map(params![id, None::<String>], detail)
             }
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-            assert!(!plan.iter().any(|d| d.starts_with("SCAN")), "{keep} {project}: {plan:?}");
+            assert!(!plan.iter().any(|d| d.starts_with("SCAN")), "{keep} {project} {closed}: {plan:?}");
             let by_project = plan.iter().any(|d| d.contains("tasks_by_project_status"));
-            assert_eq!(by_project, project, "{keep} {project}: {plan:?}");
+            assert_eq!(by_project, project, "{keep} {project} {closed}: {plan:?}");
         }
         let explain = |sql: &str| format!("EXPLAIN QUERY PLAN {sql}");
-        let all: String = s.conn.query_row(&explain(Store::DONE_COUNT), [DONE], |r| r.get(3)).unwrap();
-        assert!(all.contains("COVERING INDEX tasks_by_column"), "{all}");
-        let one: String = s.conn.query_row(&explain(Store::DONE_IN_PROJECT), params![DONE, 1], |r| r.get(3)).unwrap();
-        assert!(one.contains("COVERING INDEX tasks_by_project_status"), "{one}");
+        for done in FINISHED {
+            let all: String = s.conn.query_row(&explain(Store::DONE_COUNT), [done], |r| r.get(3)).unwrap();
+            assert!(all.contains("COVERING INDEX tasks_by_column"), "{all}");
+            let one: String =
+                s.conn.query_row(&explain(Store::DONE_IN_PROJECT), params![done, 1], |r| r.get(3)).unwrap();
+            assert!(one.contains("COVERING INDEX tasks_by_project_status"), "{one}");
+        }
+        // The list tells open tasks from finished ones by where their status sorts.
+        assert!(CLOSED < DONE);
     }
 
     #[test]
@@ -2552,7 +2591,7 @@ mod tests {
     #[test]
     fn an_archived_project_with_an_open_task_shows_again() {
         let (dir, s) = store();
-        s.set_backlog(true).unwrap();
+        s.set_column(BACKLOG, true).unwrap();
         let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
         let p = s.create_project("api", "", None).unwrap();
         s.set_project_archived("api", true).unwrap();
@@ -3147,7 +3186,7 @@ mod tests {
     fn backlog_is_a_column_agents_skip() {
         let (dir, s) = store();
         assert_eq!(s.statuses(), STATUSES);
-        s.set_backlog(true).unwrap();
+        s.set_column(BACKLOG, true).unwrap();
         let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
         assert_eq!(s.statuses(), ["backlog", "todo", "doing", "review", "done"]);
         let api = s.create_project("api", "", None).unwrap();
@@ -3162,9 +3201,69 @@ mod tests {
         assert!(s.next_task(None).unwrap().is_none());
         assert_eq!(s.get_task(backlog.id).unwrap().status, "backlog");
 
-        assert!(s.set_backlog(false).is_err());
+        assert!(s.set_column(BACKLOG, false).is_err());
         s.delete_task(backlog.id).unwrap();
-        s.set_backlog(false).unwrap();
+        s.set_column(BACKLOG, false).unwrap();
+    }
+
+    #[test]
+    fn a_closed_task_is_finished_until_it_is_reopened() {
+        let (dir, s) = store();
+        let api = s.create_project("api", "", None).unwrap();
+        let wont = s.create_task(api.id, "wont", "").unwrap();
+        assert!(s.move_task(wont.id, "closed", None).is_err(), "no such column until Settings turns it on");
+        s.set_column(CLOSED, true).unwrap();
+        let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
+        assert_eq!(s.statuses(), ["todo", "doing", "review", "done", "closed"]);
+
+        let waiter = s.create_task_in(api.id, "waiter", waits(&wont.key())).unwrap();
+        assert_eq!(waiter.waiting_on, [wont.id]);
+        s.add_comment(wont.id, "me", "not worth it", &[]).unwrap();
+        s.move_task(wont.id, "closed", None).unwrap();
+        assert_eq!(s.get_task(wont.id).unwrap().comments, 1, "closing keeps what deleting would lose");
+        assert!(s.get_task(waiter.id).unwrap().waiting_on.is_empty());
+        assert!(s.list_tasks(None, None).unwrap().iter().all(|t| t.waiting_on.is_empty()));
+        assert_eq!(s.find_project("api").unwrap().open, 1);
+        assert_eq!(s.search("wont", None).unwrap().len(), 1);
+        assert!(s.search("is:waiting", None).unwrap().is_empty());
+        assert_eq!(s.next_task(None).unwrap().map(|t| t.id), Some(waiter.id), "never the closed one");
+
+        s.move_task(waiter.id, "todo", None).unwrap();
+        s.move_task(wont.id, "review", None).unwrap();
+        assert_eq!(s.get_task(waiter.id).unwrap().waiting_on, [wont.id], "reopening blocks it again");
+        assert_eq!(s.find_project("api").unwrap().open, 2);
+        assert!(s.next_task(None).unwrap().is_none());
+
+        s.move_task(wont.id, "closed", None).unwrap();
+        s.move_task(waiter.id, "closed", None).unwrap();
+        s.set_project_archived("api", true).unwrap();
+        assert!(s.find_project("api").unwrap().out_of_sight(), "no open task is left");
+        assert!(s.set_column(CLOSED, false).is_err());
+        s.move_tasks(&[wont.id, waiter.id], "done", None).unwrap();
+        s.set_column(CLOSED, false).unwrap();
+    }
+
+    #[test]
+    fn keeps_only_the_newest_closed_tasks() {
+        let (dir, s) = store();
+        s.set_column(CLOSED, true).unwrap();
+        let s = Store::open(&dir.path().join("kanzo.db"), None).unwrap();
+        let p = s.create_project("api", "", None).unwrap();
+        s.create_task(p.id, "open", "").unwrap();
+        for (title, status) in [("c1", "closed"), ("d1", "done"), ("c2", "closed"), ("d2", "done"), ("c3", "closed")] {
+            let t = s.create_task(p.id, title, "").unwrap();
+            s.move_task(t.id, status, None).unwrap();
+        }
+        for project in [None, Some(p.id)] {
+            let (tasks, hidden) = s.list_tasks_keeping_done(project, None, Some(1)).unwrap();
+            assert_eq!((titles(&tasks), hidden), (vec!["open", "d2", "c3"], [1, 2]), "{project:?}");
+            let (tasks, hidden) = s.list_tasks_keeping_done(project, Some("closed"), Some(2)).unwrap();
+            assert_eq!((titles(&tasks), hidden), (vec!["c2", "c3"], [0, 1]), "{project:?}");
+            let (tasks, hidden) = s.list_tasks_keeping_done(project, Some("done"), Some(0)).unwrap();
+            assert_eq!((tasks.len(), hidden), (0, [2, 0]), "{project:?}");
+            let (all, hidden) = s.list_tasks_keeping_done(project, None, None).unwrap();
+            assert_eq!((titles(&all), hidden), (vec!["open", "d1", "d2", "c1", "c2", "c3"], [0, 0]), "{project:?}");
+        }
     }
 
     #[test]

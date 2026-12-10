@@ -619,7 +619,7 @@ async fn push_pending(State(home): Shared, Extension(push): Extension<Arc<Push>>
     Json(pending).into_response()
 }
 
-/// The done column only grows, and every change reloads the board.
+/// The done and closed columns only grow, and every change reloads the board.
 const DONE_SHOWN: usize = 50;
 
 #[derive(Deserialize)]
@@ -633,6 +633,7 @@ struct BoardQuery {
 #[derive(Serialize)]
 struct Board {
     changes: String,
+    closed_hidden: usize,
     done_hidden: usize,
     events_kept: i64,
     hidden_properties: Vec<String>,
@@ -649,13 +650,15 @@ async fn board(State(home): Shared, Query(q): Query<BoardQuery>) -> Response {
             None => None,
         };
         let keep_done = (q.done.as_deref() != Some("all")).then_some(DONE_SHOWN);
-        let (mut tasks, done_hidden) = s.list_tasks_keeping_done(project.map(|p| p.id), None, keep_done)?;
+        let (mut tasks, [done_hidden, closed_hidden]) =
+            s.list_tasks_keeping_done(project.map(|p| p.id), None, keep_done)?;
         if !q.q.trim().is_empty() {
             let found: HashSet<i64> = s.search(&q.q, None)?.into_iter().map(|t| t.id).collect();
             tasks.retain(|t| found.contains(&t.id));
         }
         Ok(Board {
             changes: change_token(h, s)?,
+            closed_hidden,
             done_hidden,
             events_kept: s.events_kept()?,
             hidden_properties: s.hidden_properties()?,
@@ -767,13 +770,15 @@ async fn create_task(State(home): Shared, Json(t): Json<NewTask>) -> Response {
 #[serde(untagged)]
 enum Settings {
     Backlog { backlog: bool },
+    Closed { closed: bool },
     Property { property: String, visible: bool },
     EventsKept { events_kept: i64 },
 }
 
 async fn update_settings(State(home): Shared, Json(r): Json<Settings>) -> Response {
     with_store(home, move |_, s| match r {
-        Settings::Backlog { backlog } => s.set_backlog(backlog),
+        Settings::Backlog { backlog } => s.set_column(store::BACKLOG, backlog),
+        Settings::Closed { closed } => s.set_column(store::CLOSED, closed),
         Settings::Property { property, visible } => s.set_property(&property, visible),
         Settings::EventsKept { events_kept } => s.set_events_kept(events_kept),
     })
@@ -1596,7 +1601,7 @@ mod tests {
             let later = r#"{"project":"api","title":"later","status":"backlog"}"#;
             assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "400", "no backlog column yet");
 
-            home.store().unwrap().set_backlog(true).unwrap();
+            home.store().unwrap().set_column(store::BACKLOG, true).unwrap();
             assert_eq!(status(&home, Net::Private, &[], None, post, later).await, "200");
             assert_eq!(status(&home, Net::Private, &[], None, post, r#"{"project":"api","title":"now"}"#).await, "200");
             let (_, board) = get_from(&home, "/api/board").await;

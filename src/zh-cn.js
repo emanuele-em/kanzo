@@ -13,6 +13,7 @@ const ZH_CN = {
   "doing": "进行中",
   "review": "评审",
   "done": "完成",
+  "closed": "已关闭",
 
   // Sidebar and header.
   "Search (/ or ⌘K)": "搜索（/ 或 ⌘K）",
@@ -205,6 +206,8 @@ const ZH_CN = {
   "The language of the board's interface": "看板界面的显示语言",
   "Backlog column": "暂存列",
   "A column before todo, for tasks agents leave alone": "待办之前的列，智能体不会动里面的任务",
+  "Closed column": "关闭列",
+  "A column after done, for tasks that won't be done": "完成之后的列，存放不会去做的任务",
   "Events kept": "保留的事件",
   "Recent changes /api/events remembers for services": "/api/events 为外部服务保留的最近变更",
   "Task properties": "任务属性",

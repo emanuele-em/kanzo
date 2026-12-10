@@ -155,6 +155,17 @@ gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
   <img alt="打开暂存列后的看板，它位于待办的左侧" src="docs/img/backlog-light.jpg">
 </picture>
 
+## 关闭任务而不删除它
+
+> [!TIP]
+> **直接告诉你的智能体：** *“关闭 kanzo#12，我们不做了。”*
+
+在设置中打开“关闭列”，`done` 之后就会多出一列，用来放不会去做的任务。删除任务会丢掉它的评论和图片；关闭则会保留，把它移到别的列就重新打开了。
+
+- **和完成一样算结束：** 已关闭的任务不会阻塞等待它的任务，`next_task` 不会领取它，所属项目也不把它算作未完成。
+- **对智能体：** 用 `update_task` 把状态设为 `closed`。`list_tasks` 和对待已完成任务一样不列出已关闭的任务，除非指定 `closed` 或 `all`。
+- **只显示最新的：** 和完成列一样，看板只加载最新的 50 个已关闭任务，更早的可以点按钮查看。
+
 ## 让任务等待其他任务
 
 > [!TIP]
@@ -162,7 +173,7 @@ gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 
 - **设置：** 在任务面板的 Waits on 中输入内容，查找并选择同一项目中的任务。智能体通过 `waits_on` 传入。
 - **在这些任务完成之前：** `next_task` 会跳过它，它的卡片会变暗并显示在等待什么。你仍然可以手动移动它。
-- **怎样算完成：** 只有 `done` 才算。处于 `review` 的任务仍会阻塞。
+- **怎样算完成：** 只有 `done` 才算；如果打开了关闭列，`closed` 也算。处于 `review` 的任务仍会阻塞。
 - **查找：** 用 `is:waiting` 筛选。
 
 <picture>

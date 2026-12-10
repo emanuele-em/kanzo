@@ -158,6 +158,17 @@ Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; göre
   <img alt="Backlog sütunu açık pano, Todo sütununun solunda" src="docs/img/backlog-light.jpg">
 </picture>
 
+## Bir görevi silmeden kapat
+
+> [!TIP]
+> **Ajanına söylemen yeterli:** *"kanzo#12'yi kapat, yapmayacağız."*
+
+Settings'te Closed'u açarsan `done` sütunundan sonra, yapılmayacak görevler için bir sütun gelir. Bir görevi silersen yorumları ve görselleri kaybolur; kapatırsan kalır, başka bir sütuna taşıyınca da yeniden açılır.
+
+- **Done gibi bitmiş sayılır:** kapalı bir görev onu bekleyen görevleri engellemez, `next_task` onu hiç almaz ve projesi onu açık saymaz.
+- **Ajanlar için:** `update_task` ile durum `closed` yapılır. `list_tasks`, biten görevler gibi kapalı görevleri de `closed` veya `all` istenmedikçe listelemez.
+- **Yalnızca en yeniler:** pano, done sütununda olduğu gibi en yeni 50 kapalı görevi yükler; daha eskiler için bir düğme vardır.
+
 ## Bir görevi başkalarını beklet
 
 > [!TIP]
@@ -165,7 +176,7 @@ Settings'te Backlog'u açarsan ajanların dokunmadığı bir sütun gelir; göre
 
 - **Ayarlama:** görevin panelindeki Waits on alanına yaz; projedeki görevleri bulup seç. Ajanlar `waits_on` gönderir.
 - **O görevler bitene kadar:** `next_task` onu atlar; kartı soluk görünür ve neyi beklediğini yazar. Sen yine de elle taşıyabilirsin.
-- **Ne sayılır:** yalnızca `done`. `review` aşamasındaki bir görev hâlâ engeller.
+- **Ne sayılır:** yalnızca `done`, bir de o sütunu açtıysan `closed`. `review` aşamasındaki bir görev hâlâ engeller.
 - **Bulma:** `is:waiting` ile filtrele.
 
 <picture>
