@@ -137,6 +137,7 @@ One `update_task` call moves a task and saves its `comment`, signed with the age
 
 - **To you:** `status: "review"` with `escalated: true`. The card says **Escalated** until the task next moves, so dragging it back to `todo` gives it to agents again. With Notifications on in Settings, the board tells you.
 - **To another agent:** `status: "todo"` with the comment, which the next agent reads with `get_task`.
+- **Who has it:** a card in `doing` names the agent that took it, with `next_task` or `update_task`, and how long ago the task last changed. Agents see it in `list_tasks` and `get_task`. Leaving `doing` clears it. Kanzo can't tell an agent that stopped from one still working: a card that only gets older is the sign, and dragging it back to `todo` gives it to the next agent.
 - **What to write:** what happened, not secrets or the whole conversation:
 
   ```text

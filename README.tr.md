@@ -140,6 +140,7 @@ Tek bir `update_task` çağrısı görevi taşır ve `comment`'ini kaydeder; yor
 
 - **Sana:** `status: "review"` ile `escalated: true`. Görev bir sonraki taşınışına kadar kartta **Escalated** yazar; `todo`'ya geri sürüklersen görev yine ajanlara kalır. Settings'te Notifications açıksa pano sana haber verir.
 - **Başka bir ajana:** yorumla birlikte `status: "todo"`; sonraki ajan onu `get_task` ile okur.
+- **Kimde:** `doing` içindeki bir kart, onu `next_task` ya da `update_task` ile alan ajanı ve görevin en son ne kadar önce değiştiğini gösterir. Ajanlar bunu `list_tasks` ve `get_task` içinde görür. `doing`'den çıkınca silinir. Kanzo duran bir ajanı hâlâ çalışandan ayıramaz: yalnızca eskiyen bir kart bunun işaretidir, onu `todo`'ya geri sürüklemek sonraki ajana verir.
 - **Ne yazılır:** ne olduğu; sırlar ya da konuşmanın tamamı değil:
 
   ```text

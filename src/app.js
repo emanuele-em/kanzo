@@ -1067,6 +1067,12 @@ function urlChip(t) {
     icon("url"), t.url.split("/")[2].replace(/^www\./, ""));
 }
 
+// Who took a task in doing, like an agent, and when it last changed: one that died leaves a
+// card that only gets older. The server clears the name when the task leaves doing.
+function takenChip(t) {
+  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, t.taken_by, " · ", ago(t.updated_at)) : null;
+}
+
 // Only on cards, like the URL. Most tasks have no waiting_on at all, to keep the board's reply small.
 function waitChip(t) {
   return t.waiting_on ? el("span", { class: "waits" }, icon("waits"), `Waits on ${t.waiting_on.map((id) => `#${id}`).join(", ")}`) : null;
@@ -1218,7 +1224,7 @@ function card(t, showProject, row) {
       el("span", { class: "num", title: tr("Copy {0}", key(t)), onclick: (e) => { e.stopPropagation(); copyKey(key(t)); } },
         showProject ? el("span", { class: "dot", style: `background:${projectColor(t.project)}` }) : null, `#${t.id}`)),
     row ? null : escalated,
-    ...summary(t, waitChip(t), urlChip(t)).slice(row ? 1 : 0));
+    ...summary(t, takenChip(t), waitChip(t), urlChip(t)).slice(row ? 1 : 0));
   node.addEventListener("dragstart", (e) => {
     state.dragging = t.id;
     e.dataTransfer.effectAllowed = "move";
