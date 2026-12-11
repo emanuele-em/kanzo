@@ -336,7 +336,7 @@ pub struct TaskPatch {
     pub waits_on: Option<String>,
     /// Without it, a move to another column clears it.
     pub escalated: Option<bool>,
-    /// Who has it, for a task that is or ends in doing; "" clears. Leaving doing clears it.
+    /// Who takes it, on a move to doing. Leaving doing clears it.
     pub taken_by: Option<String>,
 }
 
@@ -1178,13 +1178,7 @@ impl Store {
         let position = status.map(|s| Self::end_of_column(c, s, id)).transpose()?;
         // A move ends an escalation, unless the same edit escalates again.
         let escalated = patch.escalated.or(status.map(|_| false));
-        let taken_by = match patch.taken_by.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() && status.unwrap_or(&current.status) != STATUSES[1] => {
-                return Err(Error::Invalid(format!("taken_by is for a task in {}", STATUSES[1])));
-            }
-            Some(name) => Some((!name.is_empty()).then(|| name.to_string())),
-            None => None,
-        };
+        let taken_by = patch.taken_by.as_deref().map(str::trim).filter(|name| !name.is_empty());
         // One statement, so one edit is one event: task.moved when the status changes too.
         c.execute(
             &format!(
@@ -1193,10 +1187,10 @@ impl Store {
                    description = coalesce(?5, description), url = coalesce(?7, url),
                    status = coalesce(?8, status), position = coalesce(?9, position),
                    escalated = coalesce(?10, escalated), priority = iif(?11, ?12, priority),
-                   taken_by = iif(?13, ?14, taken_by), updated_at = {NOW}
+                   taken_by = coalesce(?13, taken_by), updated_at = {NOW}
                  WHERE id = ?6 AND (coalesce(?1, title), coalesce(?2, project_id), coalesce(?3, human),
                    coalesce(?4, tags), coalesce(?5, description), coalesce(?7, url), coalesce(?8, status),
-                   coalesce(?10, escalated), iif(?11, ?12, priority), iif(?13, ?14, taken_by))
+                   coalesce(?10, escalated), iif(?11, ?12, priority), coalesce(?13, taken_by))
                    -- IS NOT, as a priority or taken_by can be NULL, which <> can't tell apart.
                    IS NOT (title, project_id, human, tags, description, url, status, escalated, priority, taken_by)"
             ),
@@ -1213,14 +1207,11 @@ impl Store {
                 escalated,
                 edit.priority.is_some(),
                 edit.priority.flatten(),
-                taken_by.is_some(),
-                taken_by.clone().flatten()
+                taken_by
             ],
         )?;
-        // The events trigger doesn't watch escalated or taken_by: one that changes in place is written here.
-        let escalation = status.is_none()
-            && (escalated.is_some_and(|e| e != current.escalated)
-                || taken_by.as_ref().is_some_and(|t| *t != current.taken_by));
+        // The events trigger doesn't watch escalated: one that changes in place is written here.
+        let escalation = status.is_none() && escalated.is_some_and(|e| e != current.escalated);
         let waits = match &patch.waits_on {
             Some(keys) => self.set_waits(c, id, keys)?,
             None => false,
@@ -1670,7 +1661,6 @@ impl Filter {
             ("title", word) => format!("has_word(t.title, {})", self.bind(word)),
             ("description", word) => format!("has_word(t.description, {})", self.bind(word)),
             ("url", word) => format!("has_word(t.url, {})", self.bind(word)),
-            ("by", name) => format!("lower(t.taken_by) = lower({})", self.bind(name)),
             ("comment", word) => {
                 format!("t.id IN (SELECT task_id FROM comments WHERE has_word(body, {}))", self.bind(word))
             }
@@ -2308,20 +2298,11 @@ mod tests {
         assert_eq!(s.next_task_matching(None, "", None).unwrap().map(|t| t.id), Some(b));
         assert_eq!(by(b), None, "next_task without a name records none");
 
-        // Named or renamed in place, and found by it whatever the case.
         let take = |name: &str| TaskPatch { taken_by: Some(name.into()), ..Default::default() };
         s.update_task(b, take("Worker-2")).unwrap();
         assert_eq!(by(b).as_deref(), Some("Worker-2"));
-        let found: Vec<i64> = s.search("by:worker-2", None).unwrap().into_iter().map(|t| t.id).collect();
-        assert_eq!(found, vec![b]);
-        s.update_task(b, take("")).unwrap();
-        assert_eq!(by(b), None, "\"\" clears it");
-
-        // Only a task that is or ends in doing can be taken.
-        let to = |status: &str| TaskPatch { status: Some(status.into()), ..Default::default() };
-        let err = s.update_task(b, TaskPatch { taken_by: Some("x".into()), ..to("review") }).unwrap_err();
-        assert!(err.to_string().contains("taken_by is for a task in doing"), "{err}");
-        assert_eq!(s.get_task(b).unwrap().status, "doing", "a refused edit changes nothing");
+        s.update_task(b, take(" ")).unwrap();
+        assert_eq!(by(b).as_deref(), Some("Worker-2"), "no name leaves it as it was");
     }
 
     #[test]

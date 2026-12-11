@@ -335,8 +335,6 @@ struct UpdateTaskArgs {
     comment: Option<String>,
     /// Asks the user to look; the task's next move clears it.
     escalated: Option<bool>,
-    /// Who has it in doing; defaults to your client's name when you move it there. "" clears.
-    taken_by: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -364,8 +362,6 @@ struct NextTaskArgs {
     project: Option<String>,
     /// As in list_tasks, like tag:bug.
     filter: Option<String>,
-    /// Who takes it; defaults to your client's name.
-    taken_by: Option<String>,
 }
 
 impl Kanzo {
@@ -593,9 +589,8 @@ impl Kanzo {
             .run(move |_, store| {
                 let before = args.id.find(store)?;
                 let status = args.status.map(|s| s.trim().to_ascii_lowercase());
-                // Moving a task into doing takes it, as the caller unless it names someone.
-                let into_doing = status.as_deref() == Some("doing") && before.status != "doing";
-                let taken_by = args.taken_by.or_else(|| client.filter(|_| into_doing));
+                // Moving a task into doing takes it.
+                let taken_by = client.filter(|_| status.as_deref() == Some("doing") && before.status != "doing");
                 let project = args.project.as_deref().map(str::trim).filter(|p| !p.is_empty());
                 let project_id = project.map(|p| store.find_project(p)).transpose()?.map(|p| p.id);
                 // A comment that is present but empty or too long is refused, with the rest of the update.
@@ -657,7 +652,7 @@ impl Kanzo {
         Parameters(args): Parameters<NextTaskArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let taken_by = args.taken_by.or_else(|| client_name(&context));
+        let taken_by = client_name(&context);
         Ok(self
             .run_for(&context.extensions, move |ctx, store| {
                 let project = ctx.scope(store, args.project.as_deref())?;
@@ -1194,12 +1189,12 @@ mod tests {
             let taken = agent.send(next).await.unwrap();
             assert!(text(&taken).contains("status: doing, taken by claude-code"), "{taken}");
 
-            // A dispatcher names its worker; the list says who has it.
-            let args = json!({ "id": task.key(), "taken_by": "worker-2" });
-            agent.send(call_message("update_task", args, stateless(Some("claude-code")))).await.unwrap();
+            // An edit by another agent leaves it with the one that took it; the list says who.
+            let args = json!({ "id": task.key(), "status": "doing", "tags": "bug" });
+            agent.send(call_message("update_task", args, stateless(Some("codex")))).await.unwrap();
             let list = call_message("list_tasks", json!({ "project": "api" }), stateless(None));
             let listed = agent.send(list).await.unwrap();
-            assert!(text(&listed).contains("api#1 [doing by worker-2] Ship it"), "{listed}");
+            assert!(text(&listed).contains("api#1 [doing by claude-code] Ship it"), "{listed}");
 
             // Handed back, it's no one's; moved into doing with update_task, it's the caller's.
             let back = json!({ "id": task.key(), "status": "todo" });

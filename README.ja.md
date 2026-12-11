@@ -140,6 +140,7 @@ gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 
 - **自分に渡す:** `status: "review"` と `escalated: true`。タスクが次に移動するまで、カードに **Escalated** と表示されます。`todo` に戻せば、またエージェントが取れるようになります。Settings で Notifications をオンにしておくと、ボードが知らせてくれます。
 - **ほかのエージェントに渡す:** コメント付きで `status: "todo"` にします。次のエージェントは `get_task` で読みます。
+- **誰が持っているか:** `doing` のカードには、`next_task` または `update_task` でそれを取ったエージェントと、タスクが最後に変わってからの時間が表示されます。エージェントには `list_tasks` と `get_task` で見えます。`doing` を離れると消えます。Kanzo は止まったエージェントとまだ作業中のエージェントを区別できません。古くなる一方のカードがその印で、`todo` に戻せば次のエージェントに渡ります。
 - **書くこと:** 何が起きたかを書きます。秘密の情報や会話全体は書きません:
 
   ```text

@@ -137,6 +137,7 @@ gemini mcp add --scope user kanzo kanzo mcp      # Gemini CLI
 
 - **交给你：** `status: "review"` 加 `escalated: true`。在任务下一次移动之前，卡片会显示 **已升级**；所以把它拖回 `todo`，智能体就能再接手。在设置中打开“通知”后，看板会通知你。
 - **交给另一个智能体：** `status: "todo"` 加评论，下一个智能体用 `get_task` 读取。
+- **谁在处理：** `doing` 中的卡片会显示领取它的智能体（通过 `next_task` 或 `update_task`），以及任务上次变更是多久之前。智能体在 `list_tasks` 和 `get_task` 中也能看到。离开 `doing` 时清除。Kanzo 无法分辨已停止的智能体和仍在工作的智能体：卡片越来越旧就是信号，把它拖回 `todo` 就交给下一个智能体。
 - **写什么：** 写发生了什么，不要写机密或整段对话：
 
   ```text

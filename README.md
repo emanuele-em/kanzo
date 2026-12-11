@@ -137,7 +137,7 @@ One `update_task` call moves a task and saves its `comment`, signed with the age
 
 - **To you:** `status: "review"` with `escalated: true`. The card says **Escalated** until the task next moves, so dragging it back to `todo` gives it to agents again. With Notifications on in Settings, the board tells you.
 - **To another agent:** `status: "todo"` with the comment, which the next agent reads with `get_task`.
-- **Who has it:** a task in `doing` shows who took it: the client name of the agent that moved it there, with `next_task` or `update_task`, or the `taken_by` it passed, as a dispatcher does for each of its workers. Leaving `doing` clears it, so a task left in `doing` by an agent that stopped still says whose it was.
+- **Who has it:** a card in `doing` names the agent that took it, with `next_task` or `update_task`, and how long ago the task last changed. Agents see it in `list_tasks` and `get_task`. Leaving `doing` clears it. Kanzo can't tell an agent that stopped from one still working: a card that only gets older is the sign, and dragging it back to `todo` gives it to the next agent.
 - **What to write:** what happened, not secrets or the whole conversation:
 
   ```text
@@ -224,7 +224,6 @@ The board's filter (`f`), search (`/`) and the `filter` of `list_tasks` and `nex
 | `is:human` | tasks for you, not agents | `-is:human` |
 | `is:waiting` | tasks waiting on unfinished ones | `-is:waiting` |
 | `is:escalated` | tasks an agent handed to you | `is:escalated` |
-| `by:` | tasks in doing that someone took | `by:claude-code` |
 | `has:`, `no:` | `description`, `priority`, `tags`, `url`, `comments` or `images` | `has:url`, `no:tags` |
 
 Anything else is plain text. Use quotes for a phrase, `"on hold"`, or to look for text that reads like a qualifier, `"tag:bug"`. Agents can't filter through a property you've hidden in Settings.

@@ -984,7 +984,7 @@ const isPriority = (v) => /^p?[0-3]$/.test(v);
 // What the server takes as each qualifier's value: anything else makes it a plain word.
 const QUALIFIERS = new Map([
   ["tag", anyText], ["status", anyText], ["project", anyText], ["title", anyText], ["description", anyText],
-  ["url", anyText], ["comment", anyText], ["by", anyText], ["id", inRange(isNumber)], ["comments", inRange(isNumber)],
+  ["url", anyText], ["comment", anyText], ["id", inRange(isNumber)], ["comments", inRange(isNumber)],
   ["images", inRange(isNumber)], ["created", inRange(isDate)], ["updated", inRange(isDate)], ["priority", inRange(isPriority)],
   ["is", (v) => ["human", "waiting", "escalated"].includes(v)], ["has", isField], ["no", isField],
 ]);
@@ -1067,9 +1067,10 @@ function urlChip(t) {
     icon("url"), t.url.split("/")[2].replace(/^www\./, ""));
 }
 
-// Who took a task in doing, like an agent; the server clears it when the task leaves doing.
+// Who took a task in doing, like an agent, and when it last changed: one that died leaves a
+// card that only gets older. The server clears the name when the task leaves doing.
 function takenChip(t) {
-  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, t.taken_by) : null;
+  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, t.taken_by, " · ", ago(t.updated_at)) : null;
 }
 
 // Only on cards, like the URL. Most tasks have no waiting_on at all, to keep the board's reply small.
