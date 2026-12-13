@@ -180,7 +180,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Add { title, description, project, tags, status, priority, waits_on, human }) => {
             // The arguments of an agent's create_task, so both go the same way.
             let human = human.then_some(true);
-            let args = mcp::CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on };
+            let args = mcp::CreateTaskArgs {
+                title,
+                description,
+                images: None,
+                project,
+                tags,
+                status,
+                human,
+                priority,
+                waits_on,
+            };
             println!("{}", mcp::add(home, args).await.map_err(anyhow::Error::msg)?);
             Ok(())
         }

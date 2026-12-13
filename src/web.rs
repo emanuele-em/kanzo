@@ -23,7 +23,6 @@ use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
 use crate::{sync, update};
 
 const INDEX: &str = include_str!("index.html");
-const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 const APP_JS: &str = include_str!("app.js");
 const SW_JS: &str = include_str!("sw.js");
 const ZH_CN_JS: &str = include_str!("zh-cn.js");
@@ -203,7 +202,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .route("/api/tasks/{id}/move", post(move_task))
         .route("/api/tasks/{id}/comments", post(add_comment))
         .route("/api/comments/{id}", delete(delete_comment))
-        .route("/api/images", post(save_image).layer(DefaultBodyLimit::max(IMAGE_LIMIT)))
+        .route("/api/images", post(save_image).layer(DefaultBodyLimit::max(home.config.image_limit_bytes())))
         .route("/api/images/{id}", delete(delete_image))
         .route("/api/tasks/{id}/images", post(attach_image))
         .route("/api/sync", get(sync_status).post(sync_now).put(sync_repo))
@@ -902,7 +901,7 @@ struct NewComment {
 async fn add_comment(State(home): Shared, Path(id): Path<i64>, Json(c): Json<NewComment>) -> Response {
     with_store(home, move |h, s| {
         for file in &c.images {
-            image_saved(h, file)?;
+            image_saved(h, s, file)?;
         }
         s.add_comment(id, "me", &c.body, &c.images)
     })
@@ -916,7 +915,7 @@ struct Attach {
 
 async fn attach_image(State(home): Shared, Path(id): Path<i64>, Json(a): Json<Attach>) -> Response {
     with_store(home, move |h, s| {
-        image_saved(h, &a.file)?;
+        image_saved(h, s, &a.file)?;
         s.add_image(id, &a.file)
     })
     .await
@@ -926,8 +925,10 @@ async fn delete_image(State(home): Shared, Path(id): Path<i64>) -> Response {
     with_store(home, move |h, s| h.deleting_images(s, ImagesOf::Image(id), || s.delete_image(id))).await
 }
 
-fn image_saved(home: &Home, file: &str) -> store::Result<()> {
-    if store::valid_image_file(file) && home.images().join(file).is_file() {
+fn image_saved(home: &Home, store: &Store, file: &str) -> store::Result<()> {
+    // A saved image may still be a staged file (file mode, and the upload
+    // endpoint in both modes) or already live in the database (blob mode).
+    if store::valid_image_file(file) && (home.images().join(file).is_file() || store.image_blob(file)?.is_some()) {
         Ok(())
     } else {
         Err(Error::Invalid(format!("no saved image {file:?}; paste it again")))
@@ -944,12 +945,20 @@ async fn image_file(State(home): Shared, Path(file): Path<String>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let path = home.images().join(&file);
-    match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
-        Ok(Ok(bytes)) => {
+    // One blocking task reads the file, and only on a miss opens the store to look
+    // in the database. File-mode images never touch the database on this route.
+    let bytes = tokio::task::spawn_blocking(move || {
+        std::fs::read(&path).ok().or_else(|| home.store().ok().and_then(|s| s.image_blob(&file).ok()).flatten())
+    })
+    .await
+    .ok()
+    .flatten();
+    match bytes {
+        Some(bytes) => {
             ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], bytes)
                 .into_response()
         }
-        _ => StatusCode::NOT_FOUND.into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -965,18 +974,13 @@ async fn save_image(State(home): Shared, headers: HeaderMap, body: Bytes) -> Rep
     if body.is_empty() {
         return Err(fail(StatusCode::BAD_REQUEST, "the image is empty"));
     }
-    let path = blocking(move || -> std::io::Result<std::path::PathBuf> {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        body.hash(&mut hasher);
-        let path = home.images().join(format!("{:016x}.{ext}", hasher.finish()));
-        if !path.exists() {
-            crate::home::write_whole(&path, &body)?;
-        }
-        Ok(path)
-    })
-    .await?
-    .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("cannot save the image: {e}")))?;
+    // The type comes from the browser, so the bytes have to be that image too.
+    if store::image_ext(&body) != Some(ext) {
+        return Err(fail(StatusCode::BAD_REQUEST, "paste a PNG, JPEG, GIF or WebP image"));
+    }
+    let path = blocking(move || home.save_image(&body, ext))
+        .await?
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("cannot save the image: {e}")))?;
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Json(json!({ "file": file, "path": path.display().to_string() })).into_response())
 }
@@ -1233,6 +1237,26 @@ mod tests {
         let request =
             format!("{head}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         conn.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        conn.read_to_string(&mut reply).await.unwrap();
+        reply.split(' ').nth(1).unwrap().to_string()
+    }
+
+    /// The status of a board's answer to a POST of `body` as `mime`.
+    async fn post_bytes(home: &Home, path: &str, mime: &str, body: &[u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
+        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut request = head.into_bytes();
+        request.extend_from_slice(body);
+        conn.write_all(&request).await.unwrap();
         let mut reply = String::new();
         conn.read_to_string(&mut reply).await.unwrap();
         reply.split(' ').nth(1).unwrap().to_string()
@@ -1609,6 +1633,66 @@ mod tests {
             let columns: Vec<_> =
                 board["tasks"].as_array().unwrap().iter().map(|t| (&t["title"], &t["status"])).collect();
             assert_eq!(columns, [(&json!("later"), &json!("backlog")), (&json!("now"), &json!("todo"))]);
+        });
+    }
+
+    #[test]
+    fn blob_images_upload_attach_and_serve_from_the_database() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("config.toml"), "image_storage = \"blob\"\n").unwrap();
+            let home = test_home(&tmp);
+            assert!(home.config.blob_images());
+            let png = b"\x89PNG\r\n\x1a\nscreenshot";
+            assert_eq!(post_bytes(&home, "/api/images", "image/png", png).await, "200");
+            let staged: Vec<String> = std::fs::read_dir(home.images())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(staged.len(), 1, "the upload stages one file: {staged:?}");
+            let file = staged[0].clone();
+            let task_id = {
+                let s = home.store().unwrap();
+                let project = s.create_project("api", "", None).unwrap();
+                s.create_task(project.id, "Blob task", "").unwrap().id
+            };
+            let body = json!({ "body": "blob comment", "images": [file] }).to_string();
+            let head = format!("POST /api/tasks/{task_id}/comments HTTP/1.0\r\nHost: 127.0.0.1:PORT");
+            assert_eq!(status(&home, Net::Private, &[], None, &head, &body).await, "200");
+            assert!(!home.images().join(&file).exists(), "the staged file moved into the database");
+            assert_eq!(home.store().unwrap().image_blob(&file).unwrap(), Some(png.to_vec()));
+
+            let port = serve_board(&home, Net::Private).await;
+            let (code, got) = get(port, &format!("/images/{file}")).await;
+            assert_eq!(code, 200);
+            assert!(got.contains("PNG"), "{got}");
+
+            // Mixed storage under one name: a file-backed row next to the blob row,
+            // then the file is gone and the blob still serves.
+            home.save_image(png, "png").unwrap();
+            {
+                let files = Store::open(&home.db_path(), None).unwrap();
+                files.add_image(task_id, &file).unwrap();
+            }
+            std::fs::remove_file(home.images().join(&file)).unwrap();
+            let (code, got) = get(port, &format!("/images/{file}")).await;
+            assert_eq!(code, 200, "the blob still serves after the file is gone");
+            assert!(got.contains("PNG"), "{got}");
+        });
+    }
+
+    #[test]
+    fn the_board_saves_an_image_only_when_its_bytes_are_one() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let png = b"\x89PNG\r\n\x1a\nscreenshot";
+            assert_eq!(post_bytes(&home, "/api/images", "image/png", png).await, "200");
+            assert_eq!(post_bytes(&home, "/api/images", "image/png", b"<html>").await, "400");
+            assert_eq!(post_bytes(&home, "/api/images", "image/png", b"\xff\xd8\xffjpeg").await, "400");
+            assert_eq!(std::fs::read_dir(home.images()).unwrap().count(), 1);
         });
     }
 

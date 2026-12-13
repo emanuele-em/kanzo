@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::functions::FunctionFlags;
@@ -148,6 +148,9 @@ const MIGRATIONS: &[&str] = &[
      WHEN new.status <> 'doing' AND new.taken_by IS NOT NULL BEGIN
          UPDATE tasks SET taken_by = NULL WHERE id = new.id;
      END;",
+    // Image bytes, for `image_storage = "blob"`. NULL on rows whose bytes are in images/,
+    // so older Kanzo versions keep reading the table and the files.
+    "ALTER TABLE images ADD COLUMN data BLOB;",
 ];
 
 const PROJECT_COLORS: &[&str] = &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -375,12 +378,36 @@ const BY_PRIORITY: &str = "coalesce(t.priority, 2), ";
 pub struct Store {
     conn: Connection,
     statuses: Vec<String>,
+    /// Folder staged image files are read from when their bytes move into the database.
+    images_dir: PathBuf,
+    /// Whether newly attached images keep their bytes in the `data` column instead of a file.
+    blob_images: bool,
     /// Declared after `conn` so it is released after the connection closes.
     _lock: Option<std::fs::File>,
 }
 
 impl Store {
     pub fn open(path: &Path, lock: Option<std::fs::File>) -> Result<Self> {
+        Self::open_with_images(path, lock, false, Self::sibling_images_dir(path))
+    }
+
+    /// The images folder beside a database file, for callers that open a store without a Home.
+    fn sibling_images_dir(path: &Path) -> PathBuf {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.join("images"))
+            .unwrap_or_else(|| PathBuf::from("images"))
+    }
+
+    /// Like open, for a board whose config sets `image_storage = "blob"`: the caller
+    /// passes its images folder, so a moved database never silently reads staged
+    /// files from a folder that only happens to sit beside the old one.
+    pub(crate) fn open_with_images(
+        path: &Path,
+        lock: Option<std::fs::File>,
+        blob_images: bool,
+        images_dir: PathBuf,
+    ) -> Result<Self> {
         let conn = Connection::open(path)?;
         // The board and any number of agents share this file; wait instead of failing.
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -397,7 +424,7 @@ impl Store {
                 .then_some(column)
         };
         let statuses = on(BACKLOG).into_iter().chain(STATUSES).chain(on(CLOSED)).map(String::from).collect();
-        Ok(Self { conn, statuses, _lock: lock })
+        Ok(Self { conn, statuses, images_dir, blob_images, _lock: lock })
     }
 
     pub fn statuses(&self) -> &[String] {
@@ -1430,14 +1457,19 @@ impl Store {
         images.iter().try_for_each(|f| check_image(f))?;
         let author = clean_author(author);
         self.get_task(task_id)?;
+        // In blob mode the bytes move into the database with the rows below;
+        // reading them first keeps a missing file from starting the write.
+        let blobs: Vec<Option<Vec<u8>>> = images.iter().map(|file| self.blob_data(file)).collect::<Result<_>>()?;
         let id = self.write(|c| {
             let id = Self::insert_comment(c, task_id, author, body)?;
-            let mut insert = c.prepare("INSERT INTO images (task_id, comment_id, file) VALUES (?1, ?2, ?3)")?;
-            for file in images {
-                insert.execute(params![task_id, id, file])?;
+            for (file, data) in images.iter().zip(&blobs) {
+                Self::insert_image(c, task_id, Some(id), file, data.as_deref())?;
             }
             Ok(id)
         })?;
+        for file in images {
+            self.remove_staged(file);
+        }
         self.get_comment(id)
     }
 
@@ -1461,11 +1493,86 @@ impl Store {
         Ok(comment)
     }
 
+    /// The bytes to store with a newly attached image: the staged file's bytes in blob
+    /// mode, and nothing in file mode. A name whose bytes are already in the database
+    /// (the staged file was moved there by an earlier attach) also gives nothing:
+    /// serving finds the blob by name, so the new row needs no second copy.
+    fn blob_data(&self, file: &str) -> Result<Option<Vec<u8>>> {
+        if !self.blob_images {
+            return Ok(None);
+        }
+        match std::fs::read(self.images_dir.join(file)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            // No staged file: an earlier attach may already have moved these bytes into
+            // the database under this name, and serving finds them there. When neither
+            // exists the name was never saved, so refusing here beats writing a row
+            // that points at missing bytes and only fails later, as a 404.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.image_blob(file)?.is_none() => {
+                Err(Error::Invalid(format!("no saved image {file:?}")))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Invalid(format!("cannot read the saved image {file:?}: {e}"))),
+        }
+    }
+
+    /// The bytes stored in the database for an image file name, if it has any.
+    pub fn image_blob(&self, file: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT data FROM images WHERE file = ?1 AND data IS NOT NULL LIMIT 1", [file], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .optional()?)
+    }
+
+    /// One images row, with its bytes in blob mode and without them in file mode.
+    /// Blob mode stores a copy per row; file mode stores each image once, named by its hash.
+    fn insert_image(
+        c: &Connection,
+        task_id: i64,
+        comment_id: Option<i64>,
+        file: &str,
+        data: Option<&[u8]>,
+    ) -> Result<i64> {
+        match data {
+            Some(bytes) => {
+                c.execute(
+                    "INSERT INTO images (task_id, comment_id, file, data) VALUES (?1, ?2, ?3, ?4)",
+                    params![task_id, comment_id, file, bytes],
+                )?;
+            }
+            None => {
+                c.execute(
+                    "INSERT INTO images (task_id, comment_id, file) VALUES (?1, ?2, ?3)",
+                    params![task_id, comment_id, file],
+                )?;
+            }
+        }
+        Ok(c.last_insert_rowid())
+    }
+
+    /// Drops the staged file after its bytes moved into the database, unless a
+    /// file-backed row still names it.
+    fn remove_staged(&self, file: &str) {
+        if !self.blob_images {
+            return;
+        }
+        let by_file: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM images WHERE file = ?1 AND data IS NULL", [file], |r| r.get(0))
+            .unwrap_or(0);
+        if by_file == 0 {
+            let _ = std::fs::remove_file(self.images_dir.join(file));
+        }
+    }
+
     pub fn add_image(&self, task_id: i64, file: &str) -> Result<Image> {
         check_image(file)?;
         self.get_task(task_id)?;
-        self.conn.execute("INSERT INTO images (task_id, file) VALUES (?1, ?2)", params![task_id, file])?;
-        Ok(Image { id: self.conn.last_insert_rowid(), task_id, comment_id: None, file: file.into() })
+        let data = self.blob_data(file)?;
+        let id = Self::insert_image(&self.conn, task_id, None, file, data.as_deref())?;
+        self.remove_staged(file);
+        Ok(Image { id, task_id, comment_id: None, file: file.into() })
     }
 
     pub fn list_images(&self, task_id: i64) -> Result<Vec<Image>> {
@@ -1533,6 +1640,27 @@ pub enum ImagesOf {
 
 pub const IMAGE_TYPES: [(&str, &str); 4] =
     [("png", "image/png"), ("jpg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
+
+/// The largest image Kanzo takes, in bytes.
+/// Default for `image_limit` in config.toml, in MiB.
+pub const DEFAULT_IMAGE_LIMIT_MB: u64 = 25;
+
+/// The extension of an image, read from its first bytes: agents name images by path, so the
+/// extension alone would let a renamed file in. None if it isn't a PNG, JPEG, GIF or WebP.
+pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
+    let webp = bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP";
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if webp {
+        Some("webp")
+    } else {
+        None
+    }
+}
 
 pub fn tasks(n: i64) -> &'static str {
     if n == 1 { "task" } else { "tasks" }
@@ -2994,6 +3122,31 @@ mod tests {
     }
 
     #[test]
+    fn blob_images_live_in_the_database_not_in_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("images");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("0123456789abcdef.png"), [1, 2, 3]).unwrap();
+        let store = Store::open_with_images(&tmp.path().join("kanzo.db"), None, true, dir.clone()).unwrap();
+        store.migrate().unwrap();
+        let project = store.create_project("api", "", None).unwrap();
+        let task = store.create_task(project.id, "Ship it", "").unwrap();
+        store.add_image(task.id, "0123456789abcdef.png").unwrap();
+        assert!(!dir.join("0123456789abcdef.png").exists(), "the staged file moved into the database");
+        assert_eq!(store.image_blob("0123456789abcdef.png").unwrap(), Some(vec![1, 2, 3]));
+        // The same name again: its bytes are already in the database, so attaching
+        // it needs no staged file and still resolves to the stored bytes.
+        store.add_image(task.id, "0123456789abcdef.png").unwrap();
+        assert_eq!(store.image_blob("0123456789abcdef.png").unwrap(), Some(vec![1, 2, 3]));
+        // A valid name with neither a staged file nor stored bytes is refused,
+        // not stored as a reference to nothing.
+        let refused = store.add_image(task.id, "abcdef0123456789.png").unwrap_err();
+        assert!(matches!(refused, Error::Invalid(_)), "{refused}");
+        store.delete_task(task.id).unwrap();
+        assert_eq!(store.image_blob("0123456789abcdef.png").unwrap(), None);
+    }
+
+    #[test]
     fn images() {
         let (_dir, s) = store();
         let p = s.create_project("api", "", None).unwrap();
@@ -3019,6 +3172,11 @@ mod tests {
         assert_eq!(s.unused_images(files).unwrap(), ["fedcba9876543210.jpg".to_string(), shot.clone()]);
         assert!(valid_image_file("6fec521a01297ab5.webp"));
         assert!(!valid_image_file("6FEC521A01297AB5.png") && !valid_image_file("6fec521a01297ab5.svg"));
+        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(image_ext(b"\xff\xd8\xffrest"), Some("jpg"));
+        assert_eq!(image_ext(b"GIF89arest"), Some("gif"));
+        assert_eq!(image_ext(b"RIFF\0\0\0\0WEBPrest"), Some("webp"));
+        assert_eq!(image_ext(b"<html>"), None);
     }
 
     #[test]
