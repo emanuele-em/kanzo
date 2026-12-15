@@ -195,6 +195,7 @@ A service can follow the board as it changes, like starting an agent when a task
 - **Nothing is lost:** an event is written in the same transaction as the change. The last 1,000 are kept, or as many as Settings says under Board.
 - **Start over** when a reply says `"reset": true`: the cursor names no event of this board, because it was dropped or the board was replaced, as by `kanzo sync`. Read the board again, then go on from `last`.
 - **On a computer that joined another board,** `/api/events` is this computer's own board; the shared board's events are at `/remote/api/events`.
+- **For an MCP client with the Events extension** (SEP-3415, beta), `/mcp` lists the same changes as push event types: `task.created`, `task.moved`, `task.updated`, `task.deleted`, `comment.added`, `project.deleted` and `blocker.deleted`. `events/list` reports them with `delivery: ["push"]`; `events/stream` pushes each one with its `id`, `at`, `kind`, `task`, `project` and, where applicable, `from`, `to` and `author`. Only the HTTP endpoint offers them; `kanzo mcp` on stdio still serves tools only.
 
 ## Filter and search
 
