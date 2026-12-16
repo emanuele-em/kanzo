@@ -644,7 +644,9 @@ impl Store {
             p.color, p.created_at,
             (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status <> ?1 AND t.status <> 'closed'),
             (SELECT count(*) FROM tasks t WHERE t.project_id = p.id),
-            (SELECT group_concat('https://' || coalesce(host, 'github.com') || '/' || repo, ',' ORDER BY r.rowid)
+            (SELECT group_concat(
+                CASE WHEN host LIKE '%://%' THEN host ELSE 'https://' || coalesce(host, 'github.com') END
+                    || '/' || repo, ',' ORDER BY r.rowid)
              FROM project_repos r WHERE r.project_id = p.id),
             p.archived_at
         FROM projects p";
@@ -722,7 +724,7 @@ impl Store {
             n => n.to_string(),
         };
         let repo = repo.map(str::trim).filter(|r| !r.is_empty());
-        let host = repo.and_then(host_from_url);
+        let host = repo.and_then(origin_from_url);
         let repo = repo.map(clean_repo).transpose()?;
         // Checked in the write's transaction, so nobody can take the slug or the repo in between.
         self.write(|c| {
@@ -746,7 +748,7 @@ impl Store {
 
     pub fn link_repo(&self, slug: &str, repo: &str) -> Result<Project> {
         let project = self.find_project(slug)?;
-        let host = host_from_url(repo);
+        let host = origin_from_url(repo);
         let repo = clean_repo(repo)?;
         if project.repos.contains(&repo) {
             return Ok(project);
@@ -1872,18 +1874,33 @@ pub fn repo_from_url(input: &str) -> Option<String> {
     (parts.len() >= 2 && parts.iter().all(|p| ok(p))).then(|| parts.join("/").to_ascii_lowercase())
 }
 
-/// The website a repo's URL names, like gitlab.com, without the user or password. None for
+/// The website a repo's URL names, like https://gitlab.com, without the user or password. An
+/// http(s) URL keeps its scheme and port, like http://192.168.1.5:3001, as that is where its pages
+/// are; an SSH URL's port is for SSH, so its site is https on the default port. None for
 /// owner/repo, and for an SSH alias from ~/.ssh/config, like github-work: it has no dot.
-pub fn host_from_url(input: &str) -> Option<String> {
+pub fn origin_from_url(input: &str) -> Option<String> {
     let s = input.trim();
-    let authority = match s.split_once("://") {
-        Some((_, rest)) => rest.split('/').next()?,
-        None => s.split_once(':')?.0,
+    let (scheme, authority) = match s.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest.split('/').next()?),
+        None => (String::new(), s.split_once(':')?.0),
     };
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.split(':').next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
     let ok = host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
-    ok.then(|| host.to_ascii_lowercase())
+    if !ok {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    match (scheme.as_str(), port) {
+        ("http" | "https", Some(p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            Some(format!("{scheme}://{host}:{p}"))
+        }
+        ("http", _) => Some(format!("http://{host}")),
+        _ => Some(format!("https://{host}")),
+    }
 }
 
 #[cfg(test)]
@@ -3447,18 +3464,21 @@ mod tests {
     }
 
     #[test]
-    fn hosts() {
-        for (url, host) in [
-            ("https://gitlab.com/acme/backend/api", Some("gitlab.com")),
-            ("git@gitlab.com:acme/api.git", Some("gitlab.com")),
-            ("ssh://git@git.example.com:2222/acme/api.git", Some("git.example.com")),
-            ("https://me:token@GitLab.example.com/acme/api.git", Some("gitlab.example.com")),
-            ("https://github.com/owner/repo/pull/3", Some("github.com")),
+    fn origins() {
+        for (url, origin) in [
+            ("https://gitlab.com/acme/backend/api", Some("https://gitlab.com")),
+            ("git@gitlab.com:acme/api.git", Some("https://gitlab.com")),
+            ("ssh://git@git.example.com:2222/acme/api.git", Some("https://git.example.com")),
+            ("https://me:token@GitLab.example.com/acme/api.git", Some("https://gitlab.example.com")),
+            ("https://github.com/owner/repo/pull/3", Some("https://github.com")),
+            ("http://192.168.178.221:3001/alf/central", Some("http://192.168.178.221:3001")),
+            ("HTTPS://git.example.com:8443/acme/api.git", Some("https://git.example.com:8443")),
+            ("http://gitea.lan.example/acme/api", Some("http://gitea.lan.example")),
             ("git@github-work:owner/repo.git", None),
             ("owner/repo", None),
             ("acme/backend/api", None),
         ] {
-            assert_eq!(host_from_url(url).as_deref(), host, "{url}");
+            assert_eq!(origin_from_url(url).as_deref(), origin, "{url}");
         }
     }
 
@@ -3467,16 +3487,31 @@ mod tests {
         let (_dir, s) = store();
         s.create_project("api", "", Some("git@gitlab.example.com:acme/backend/api.git")).unwrap();
         s.link_repo("api", "me/api-docs").unwrap();
-        let p = s.link_repo("api", "https://gitlab.com/acme/web").unwrap();
-        assert_eq!(p.repos, ["acme/backend/api", "me/api-docs", "acme/web"]);
+        s.link_repo("api", "https://gitlab.com/acme/web").unwrap();
+        let p = s.link_repo("api", "http://192.168.178.221:3001/alf/central").unwrap();
+        assert_eq!(p.repos, ["acme/backend/api", "me/api-docs", "acme/web", "alf/central"]);
         assert_eq!(
             p.repo_urls,
             [
                 "https://gitlab.example.com/acme/backend/api",
                 "https://github.com/me/api-docs",
-                "https://gitlab.com/acme/web"
+                "https://gitlab.com/acme/web",
+                "http://192.168.178.221:3001/alf/central"
             ]
         );
+    }
+
+    #[test]
+    fn repo_links_saved_as_a_bare_host_still_work() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO project_repos (repo, project_id, host) VALUES ('acme/api', ?1, 'gitlab.com')",
+                params![p.id],
+            )
+            .unwrap();
+        assert_eq!(s.find_project("api").unwrap().repo_urls, ["https://gitlab.com/acme/api"]);
     }
 
     #[test]
