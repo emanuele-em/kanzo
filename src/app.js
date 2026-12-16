@@ -311,7 +311,7 @@ function inline(s) {
     .replace(/\u0000/g, "")
     .replace(/`([^`]+)`/g, (_, code) => keep(`<code>${code}</code>`))
     .replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:|file:\/\/\/)[^\s)\u0000]+)\)/g, (_, text, url) => link(url, emphasis(text)))
-    .replace(/(^|[\s(])(https?:\/\/[^\s)\u0000]+)/g, (_, before, url) => before + link(url, url));
+    .replace(/(^|[\s(]|<br>)(https?:\/\/[^\s)<\u0000]*[^\s)<\u0000.,;:!?])/g, (_, before, url) => before + link(url, url));
   const restore = (html) => html.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(saved[i]));
   return restore(emphasis(s));
 }
