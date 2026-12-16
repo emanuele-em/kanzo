@@ -1272,6 +1272,61 @@ mod tests {
         reply["last"].as_str().unwrap().to_string()
     }
 
+    /// The README promises these fields to scripts ("What a task has"): renaming one breaks them.
+    #[test]
+    fn a_script_reads_the_fields_the_readme_promises() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let s = home.store().unwrap();
+            let p = s.create_project("api", "", None).unwrap();
+            let first = s.create_task(p.id, "first", "").unwrap();
+            let t = s.create_task(p.id, "Ship it", "").unwrap();
+            let patch = TaskPatch {
+                priority: Some("P1".into()),
+                escalated: Some(true),
+                waits_on: Some(first.key()),
+                ..Default::default()
+            };
+            s.update_task(t.id, patch).unwrap();
+            s.add_comment(t.id, "claude-code", "Next step: test", &[]).unwrap();
+            let fields = [
+                "id",
+                "project",
+                "title",
+                "description",
+                "status",
+                "tags",
+                "url",
+                "human",
+                "comments",
+                "created_at",
+                "updated_at",
+                "priority",
+                "escalated",
+                "waiting_on",
+            ];
+
+            let (code, board) = get_from(&home, "/api/board?project=api&done=all").await;
+            assert_eq!(code, "200");
+            let task = board["tasks"].as_array().unwrap().iter().find(|x| x["id"] == t.id).unwrap().clone();
+            for field in fields {
+                assert!(task.get(field).is_some(), "/api/board task has no {field}: {task}");
+            }
+            assert_eq!((task["project"].as_str(), task["comments"].as_i64()), (Some("api"), Some(1)));
+
+            let (code, one) = get_from(&home, &format!("/api/tasks/{}", t.id)).await;
+            assert_eq!(code, "200");
+            for field in fields {
+                assert!(one["task"].get(field).is_some(), "/api/tasks task has no {field}: {one}");
+            }
+            assert_eq!(one["comments"][0]["body"], "Next step: test");
+            assert_eq!(one["waits_on"][0]["id"], first.id);
+            assert!(one["blocks"].is_array());
+        });
+    }
+
     #[test]
     fn events_tell_a_reader_what_changed_since_it_last_asked() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
