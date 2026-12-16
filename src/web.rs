@@ -183,7 +183,13 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
     if home.config.mcp_http {
         agents = agents
             .nest_service("/mcp", crate::mcp::http_service(home.clone(), shutdown.clone()))
-            .route_layer(middleware::from_fn_with_state(guard.clone(), forward));
+            .route_layer(middleware::from_fn_with_state(guard.clone(), forward))
+            // SEP-3415 is not in rmcp 3.12's request enums: answer events/* here,
+            // before the MCP service sees the request. Everything else passes through.
+            .layer(middleware::from_fn_with_state(
+                crate::mcp_events::EventsState { home: home.clone(), shutdown: shutdown.clone() },
+                crate::mcp_events::intercept,
+            ));
     }
     let board = Router::new()
         .route("/images/{file}", get(image_file))
@@ -1159,6 +1165,95 @@ mod tests {
         let colored = patch_api(&home, json!({ "color": "teal" })).await;
         assert_eq!(colored["archived_at"], archived["archived_at"], "other changes keep it");
         assert!(patch_api(&home, json!({ "archived": false })).await["archived_at"].is_null());
+    }
+
+    /// The beta MCP Events methods work over Kanzo's HTTP endpoint without rmcp changes.
+    #[tokio::test]
+    async fn mcp_events_answer_events_list_and_stream_task_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Arc::new(Home::open(tmp.path().to_path_buf()).unwrap());
+        let project = home.store().unwrap().create_project("api", "", None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, vec![]));
+        let shutdown = CancellationToken::new();
+        let app = router((*home).clone(), guard, shutdown.clone(), Arc::new(Push::load(&home)));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let post = |body: String| {
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let mut buf = [0u8; 8192];
+
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        conn.write_all(post(r#"{"jsonrpc":"2.0","id":1,"method":"events/list","params":{}}"#.into()).as_bytes())
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let n = conn.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                reply.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                if reply.contains("task.created") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("events/list did not answer");
+        assert!(reply.contains("task.created"), "{reply}");
+        assert!(reply.contains("push"), "the type must be push for automations: {reply}");
+        drop(conn);
+
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        conn.write_all(
+            post(r#"{"jsonrpc":"2.0","id":7,"method":"events/stream","params":{"name":"task.created","arguments":{},"cursor":null}}"#.into())
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut reply = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let n = conn.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                reply.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                if reply.contains("notifications/events/active") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("events/stream did not grant the stream");
+        assert!(reply.contains("io.modelcontextprotocol/subscriptionId"), "{reply}");
+        assert!(reply.contains("heartbeatMs"), "{reply}");
+
+        home.store().unwrap().create_task(project.id, "A new task", "").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let n = conn.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                reply.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                if reply.contains("notifications/events/event") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("no event was pushed: {reply}");
+        assert!(reply.contains("task.created"), "{reply}");
+        assert!(reply.contains("eventId"), "{reply}");
+        shutdown.cancel();
     }
 
     #[test]
