@@ -193,7 +193,7 @@ impl Ctx {
         let key = store::repo_from_url(repo);
         let at = self.repos.iter().position(|r| Some(r) == key.as_ref());
         match at.and_then(|i| self.remotes.get(i)) {
-            Some(url) if store::host_from_url(repo).is_none() => url.clone(),
+            Some(url) if store::origin_from_url(repo).is_none() => url.clone(),
             _ => repo.to_string(),
         }
     }
