@@ -369,6 +369,10 @@ Panodaki ayarlar:
 
 Apple M4 üzerinde ölçüldü.
 
+## Topluluk entegrasyonları
+
+[Kanzo for VS Code](https://github.com/philipdenys/kanzo-vscode) ile panoyu bir editör sekmesinde görüntüleyebilir ve TODO yorumlarını görevlere dönüştürebilirsiniz. Eklentinin bakımını Philip Denys bağımsız olarak yürütür.
+
 ## Lisans
 
 [AGPL-3.0](LICENSE): kullan, değiştir ve paylaş; değiştirilmiş bir sürümü ağ üzerinden sunarsan kaynak kodunu da paylaş. Katkı için [CONTRIBUTING](.github/CONTRIBUTING.md)'e bak.

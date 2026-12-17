@@ -369,6 +369,10 @@ hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board
 
 Apple M4 で計測しました。
 
+## コミュニティによる連携
+
+[Kanzo for VS Code](https://github.com/philipdenys/kanzo-vscode) を使うと、エディターのタブでボードを表示したり、TODO コメントからタスクを作成したりできます。拡張機能は Philip Denys が独自にメンテナンスしています。
+
 ## ライセンス
 
 [AGPL-3.0](LICENSE): 自由に使い、変更し、共有できます。変更したバージョンをネットワーク経由で提供する場合は、そのソースも共有してください。貢献するには [CONTRIBUTING](.github/CONTRIBUTING.md) を参照してください。

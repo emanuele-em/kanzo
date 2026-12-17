@@ -366,6 +366,10 @@ hosts = ["board.example.ts.net"]   # 本机反向代理对外使用的名称，�
 
 在 Apple M4 上测量。
 
+## 社区集成
+
+[Kanzo for VS Code](https://github.com/philipdenys/kanzo-vscode) 支持在编辑器标签页中查看看板，并将 TODO 注释转为任务。该扩展由 Philip Denys 独立维护。
+
 ## 许可证
 
 [AGPL-3.0](LICENSE)：可以使用、修改和分享；如果你通过网络提供修改后的版本，也要分享它的源代码。想要参与，请看 [CONTRIBUTING](.github/CONTRIBUTING.md)。
