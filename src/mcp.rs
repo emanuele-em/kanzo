@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -68,10 +68,11 @@ async fn add_at(home: Home, folder: PathBuf, args: CreateTaskArgs) -> Result<Str
     // As for an agent's call: a computer that joined a shared board adds the task there.
     if let Net::Joined(host) = Net::load(&ctx.home) {
         let client = ClientConfig::new(Default::default(), Implementation::new("kanzo", env!("CARGO_PKG_VERSION")));
-        let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
+        let CreateTaskArgs { title, description, images, project, tags, status, human, priority, waits_on } = args;
         let texts = [
             ("title", Some(title)),
             ("description", description),
+            ("images", images),
             ("project", project),
             ("tags", tags),
             ("status", status),
@@ -84,7 +85,8 @@ async fn add_at(home: Home, folder: PathBuf, args: CreateTaskArgs) -> Result<Str
         if let Some(human) = human {
             args.insert("human".into(), human.into());
         }
-        let mut upstream = share::Upstream::new(host, &folder, &ctx.repos, &ctx.images);
+        let mut upstream =
+            share::Upstream::new(host, &folder, &ctx.repos, &ctx.images, ctx.home.config.image_limit_bytes());
         return upstream.call(client, "create_task", Some(args)).await;
     }
     let store = ctx.home.store().map_err(|e| e.to_string())?;
@@ -295,6 +297,8 @@ pub struct CreateTaskArgs {
     pub title: String,
     /// Markdown.
     pub description: Option<String>,
+    /// Comma-separated paths of PNG, JPEG, GIF or WebP images to attach.
+    pub images: Option<String>,
     /// Slug.
     pub project: Option<String>,
     /// Comma-separated.
@@ -317,6 +321,8 @@ struct UpdateTaskArgs {
     title: Option<String>,
     /// Markdown.
     description: Option<String>,
+    /// Comma-separated paths of PNG, JPEG, GIF or WebP images to attach.
+    images: Option<String>,
     /// Column, like review.
     status: Option<String>,
     /// Slug to move it to.
@@ -344,6 +350,8 @@ struct AddCommentArgs {
     id: TaskKey,
     /// Markdown.
     body: String,
+    /// Comma-separated paths of PNG, JPEG, GIF or WebP images to attach.
+    images: Option<String>,
     /// Defaults to your client's name.
     author: Option<String>,
 }
@@ -586,8 +594,9 @@ impl Kanzo {
         let client = client_name(&context);
         let author = client.clone().unwrap_or_else(|| "agent".into());
         Ok(self
-            .run(move |_, store| {
+            .run(move |ctx, store| {
                 let before = args.id.find(store)?;
+                let images = save_images(&ctx.home, store, args.images)?;
                 let status = args.status.map(|s| s.trim().to_ascii_lowercase());
                 // Moving a task into doing takes it.
                 let taken_by = client.filter(|_| status.as_deref() == Some("doing") && before.status != "doing");
@@ -613,6 +622,9 @@ impl Kanzo {
                     },
                     comment,
                 )?;
+                for file in &images {
+                    store.add_image(after.id, file)?;
+                }
                 let was = if before.project != after.project { format!("{} -> ", before.key()) } else { String::new() };
                 let moved = if before.status != after.status {
                     format!(", {} -> {}", before.status, after.status)
@@ -638,9 +650,10 @@ impl Kanzo {
         let client = client_name(&context);
         let author = args.author.filter(|a| !a.trim().is_empty()).or(client).unwrap_or_else(|| "agent".into());
         Ok(self
-            .run(move |_, store| {
+            .run(move |ctx, store| {
                 let task = args.id.find(store)?;
-                store.add_comment(task.id, &author, &args.body, &[])?;
+                let images = save_images(&ctx.home, store, args.images)?;
+                store.add_comment(task.id, &author, &args.body, &images)?;
                 Ok(format!("Comment added to {} as {author}.", task.key()))
             })
             .await)
@@ -709,7 +722,13 @@ impl ServerHandler for Kanzo {
         {
             let mut upstream = self.ctx.host.lock().await;
             if upstream.as_ref().is_none_or(|u| u.host() != host) {
-                *upstream = Some(share::Upstream::new(host, cwd, &self.ctx.repos, &self.ctx.images));
+                *upstream = Some(share::Upstream::new(
+                    host,
+                    cwd,
+                    &self.ctx.repos,
+                    &self.ctx.images,
+                    self.ctx.home.config.image_limit_bytes(),
+                ));
             }
             let client = share::handshake(context.peer.peer_info().as_deref(), &context.meta);
             let upstream = upstream.as_mut().expect("set above");
@@ -728,12 +747,47 @@ impl ServerHandler for Kanzo {
 
 /// What the create_task tool does, for `kanzo add` too.
 fn create_task(ctx: &Ctx, store: &Store, args: CreateTaskArgs) -> store::Result<String> {
-    let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
+    let CreateTaskArgs { title, description, images, project, tags, status, human, priority, waits_on } = args;
     let project = ctx.project(store, project.as_deref())?;
+    let images = save_images(&ctx.home, store, images)?;
     let status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
     let patch = TaskPatch { description, status, tags, human, priority, waits_on, ..Default::default() };
     let t = store.create_task_in(project.id, &title, patch)?;
+    for file in &images {
+        store.add_image(t.id, file)?;
+    }
     Ok(format!("Created {} in {}: {}{}", t.key(), t.status, t.title, waits_note(store, &t)?))
+}
+
+/// Copies the images an agent names by path into Kanzo's images folder, and returns the names it
+/// saved. A name Kanzo already saved is taken as is: a joined board's client uploads the file
+/// before it sends the call.
+fn save_images(home: &Home, db: &Store, images: Option<String>) -> store::Result<Vec<String>> {
+    let Some(images) = images else { return Ok(Vec::new()) };
+    let mut files = Vec::new();
+    for named in images.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let path = crate::home::image_path(named);
+        if store::valid_image_file(path) {
+            // A name already saved counts too, staged as a file or already in the database.
+            if crate::home::is_file(&home.images().join(path)) || db.image_blob(path)?.is_some() {
+                files.push(path.to_string());
+                continue;
+            }
+            return Err(Error::Invalid(format!("no saved image {path:?}")));
+        }
+        let bytes = crate::home::read_image(Path::new(path), home.config.image_limit_bytes())
+            .map_err(|e| Error::Invalid(format!("cannot read the image {path:?}: {e}")))?;
+        if bytes.len() > home.config.image_limit_bytes() {
+            return Err(Error::Invalid(format!("the image {path:?} is over {} MiB", home.config.image_limit)));
+        }
+        let Some(ext) = store::image_ext(&bytes) else {
+            return Err(Error::Invalid(format!("{path:?} is not a PNG, JPEG, GIF or WebP image")));
+        };
+        let saved =
+            home.save_image(&bytes, ext).map_err(|e| Error::Invalid(format!("cannot save the image {path:?}: {e}")))?;
+        files.push(saved.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    }
+    Ok(files)
 }
 
 fn shown(hidden: &[String], property: &str) -> bool {
@@ -795,8 +849,14 @@ fn task_detail(ctx: &Ctx, store: &Store, t: &Task) -> store::Result<String> {
     let comments = if shown(&hidden, "comments") { store.list_comments(t.id)? } else { Vec::new() };
     let images = if shown(&hidden, "images") { store.list_images(t.id)? } else { Vec::new() };
     let dir = &ctx.images;
+    // In blob mode there is no file path to name; the name is the reference.
+    let blob = ctx.home.config.blob_images();
     let paths = |comment: Option<i64>| -> Vec<String> {
-        images.iter().filter(|i| i.comment_id == comment).map(|i| dir.join(&i.file).display().to_string()).collect()
+        images
+            .iter()
+            .filter(|i| i.comment_id == comment)
+            .map(|i| if blob { i.file.clone() } else { dir.join(&i.file).display().to_string() })
+            .collect()
     };
     let (created, updated) = (short_time(&t.created_at), short_time(&t.updated_at));
     let mut out = format!("{} {}", t.key(), t.title);
@@ -1020,6 +1080,101 @@ mod tests {
                 assert_eq!(refused, text(&reply));
             }
             assert!(home.store().unwrap().find_task("api#2").is_err());
+        });
+    }
+
+    #[test]
+    fn agents_attach_images_by_path_to_a_task_and_to_a_comment() {
+        block_on(async {
+            let (dir, home, _) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let mut call = async |name: &str, args: Value| -> Value {
+                let params = json!({ "name": name, "arguments": args, "_meta": stateless(None) });
+                let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+                agent.send(message).await.unwrap()
+            };
+            let png = dir.path().join("shot.png");
+            std::fs::write(&png, b"\x89PNG\r\n\x1a\nscreenshot").unwrap();
+            let shot = png.display().to_string();
+
+            let reply =
+                call("create_task", json!({ "title": "With a screenshot", "project": "api", "images": shot })).await;
+            assert_eq!(text(&reply), "Created api#2 in todo: With a screenshot");
+            let store = home.store().unwrap();
+            let images = store.list_images(2).unwrap();
+            assert_eq!(images.len(), 1);
+            let file = images[0].file.clone();
+            assert!(store::valid_image_file(&file), "{file}");
+            assert_eq!(std::fs::read(home.images().join(&file)).unwrap(), b"\x89PNG\r\n\x1a\nscreenshot");
+
+            let path = home.images().join(&file).display().to_string();
+            let detail = call("get_task", json!({ "id": "api#2" })).await;
+            assert!(text(&detail).contains(&format!("Images: {path}")), "{detail}");
+
+            // The same image on a comment is stored once, under the same name; a `file://` link works too.
+            let reply =
+                call("add_comment", json!({ "id": "api#2", "body": "Here it is", "images": format!("file://{shot}") }))
+                    .await;
+            assert_eq!(text(&reply), "Comment added to api#2 as agent.");
+            let comments = store.list_comments(2).unwrap();
+            assert_eq!(store.image_files(store::ImagesOf::Comment(comments[0].id)).unwrap(), [file]);
+            assert_eq!(store.list_images(2).unwrap().len(), 2);
+
+            // update_task attaches to the task, next to its description.
+            let jpg = dir.path().join("before.jpg");
+            std::fs::write(&jpg, b"\xff\xd8\xffjpeg").unwrap();
+            let args = json!({ "id": "api#2", "description": "Details", "images": jpg.display().to_string() });
+            assert_eq!(text(&call("update_task", args).await), "Updated api#2: With a screenshot");
+            let files: Vec<_> = store.list_images(2).unwrap().into_iter().map(|i| i.file).collect();
+            assert_eq!(files.len(), 3);
+            assert!(files.iter().any(|f| f.ends_with(".jpg")), "{files:?}");
+            assert_eq!(store.get_task(2).unwrap().description, "Details");
+        });
+    }
+
+    #[test]
+    fn an_image_that_is_not_one_is_refused_before_the_task_or_comment_is_saved() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let mut call = async |name: &str, args: Value| -> Value {
+                let params = json!({ "name": name, "arguments": args, "_meta": stateless(None) });
+                let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+                agent.send(message).await.unwrap()
+            };
+            let notes = dir.path().join("notes.txt");
+            std::fs::write(&notes, "not an image").unwrap();
+            let args = json!({ "title": "No", "project": "api", "images": notes.display().to_string() });
+            let reply = call("create_task", args).await;
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(text(&reply).contains("is not a PNG, JPEG, GIF or WebP image"), "{reply}");
+            assert!(home.store().unwrap().find_task("api#2").is_err());
+
+            let missing = dir.path().join("missing.png").display().to_string();
+            let reply = call("add_comment", json!({ "id": task.key(), "body": "Look", "images": missing })).await;
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(text(&reply).contains("cannot read the image"), "{reply}");
+            assert!(home.store().unwrap().list_comments(task.id).unwrap().is_empty());
+
+            // A path that looks like a saved image is still read and checked, not trusted.
+            let lookalike = dir.path().join("0123456789abcdef.png");
+            std::fs::write(&lookalike, "not an image").unwrap();
+            let args = json!({ "id": task.key(), "body": "Look", "images": lookalike.display().to_string() });
+            let reply = call("add_comment", args).await;
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(text(&reply).contains("is not a PNG, JPEG, GIF or WebP image"), "{reply}");
+
+            // A symlink in the images folder is not a saved image either.
+            #[cfg(unix)]
+            {
+                std::fs::create_dir_all(home.images()).unwrap();
+                let link = home.images().join("fedcba9876543210.png");
+                std::os::unix::fs::symlink(dir.path().join("notes.txt"), &link).unwrap();
+                let args = json!({ "id": task.key(), "body": "Look", "images": "fedcba9876543210.png" });
+                let reply = call("add_comment", args).await;
+                assert_eq!(reply["result"]["isError"], true, "{reply}");
+                assert!(text(&reply).contains("no saved image"), "{reply}");
+            }
         });
     }
 

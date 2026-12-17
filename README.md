@@ -121,6 +121,7 @@ Then ask: *"take the next task from kanzo and do it."* The agent:
 
 - finds the project from the git remote of its repo, on GitHub, GitLab or another host; link more repos from the project's ⋯ menu;
 - moves the card to `doing` and comments as it works;
+- attaches a screenshot it took by its path, with `images` on `create_task`, `update_task` or `add_comment`: Kanzo copies it into its own storage;
 - on `review`, comments how to resume its session.
 
 <picture>
@@ -341,9 +342,13 @@ Everything lives in `~/kanzo`: the board in `kanzo.db`, settings in `config.toml
 port = 4242
 listen = "127.0.0.1"   # sharing opens the board to your network; "0.0.0.0" keeps it open
 mcp_http = true        # MCP at /mcp
+image_storage = "images"   # any folder in the data folder, or "blob" to keep new images' bytes in kanzo.db (applies after a restart)
+image_limit = 25           # in MiB, largest image an upload may have
 editor = "/usr/local/bin/cursor"   # opens file:/// links; on macOS, your text editor without it
 hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board under, at the root or a path like /kanzo/; they can't open files or change sharing
 ```
+
+Two of them concern images: `image_storage` names the folder in the data folder that holds new image files (`"images"` by default), or `"blob"` to keep new images' bytes in `kanzo.db` instead (one copy per attachment). `image_limit` is the largest image an upload may have, in MiB (25 by default). Both apply from the next start to newly attached images; ones already saved stay where they are and keep being served.
 
 These settings stay on each machine: `kanzo sync` leaves them out.
 

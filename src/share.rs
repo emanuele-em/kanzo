@@ -362,12 +362,14 @@ pub struct Upstream {
     folder: String,
     repos: String,
     images: PathBuf,
+    // Largest image this computer reads for upload, in bytes (from its config).
+    image_limit: usize,
 }
 
 impl Upstream {
-    pub fn new(host: String, folder: &Path, repos: &[String], images: &Path) -> Self {
+    pub fn new(host: String, folder: &Path, repos: &[String], images: &Path, image_limit: usize) -> Self {
         let folder = folder.display().to_string();
-        Self { host, session: None, folder, repos: repos.join(","), images: images.to_path_buf() }
+        Self { host, session: None, folder, repos: repos.join(","), images: images.to_path_buf(), image_limit }
     }
 
     pub fn host(&self) -> &str {
@@ -378,8 +380,11 @@ impl Upstream {
         &mut self,
         client: ClientConfig,
         name: &str,
-        args: Option<Map<String, Value>>,
+        mut args: Option<Map<String, Value>>,
     ) -> Result<String, String> {
+        if let Some(args) = args.as_mut() {
+            self.upload_images(args).await?;
+        }
         let init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": client }).to_string();
         let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         let call =
@@ -411,6 +416,50 @@ impl Upstream {
         let text = text.join("\n");
         self.fetch_images(&text).await;
         if result["isError"] == true { Err(text) } else { Ok(text) }
+    }
+
+    /// An image an agent names by path is on this computer, which the shared board can't see:
+    /// send it there, and pass on the name the board saved it under, the hash of its content.
+    async fn upload_images(&self, args: &mut Map<String, Value>) -> Result<(), String> {
+        let Some(Value::String(images)) = args.get("images") else { return Ok(()) };
+        let mut named = Vec::new();
+        for entry in images.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let path = crate::home::image_path(entry);
+            // A saved name is read from this computer's images folder; anything else is the agent's path.
+            let bytes = if crate::store::valid_image_file(path) {
+                if !crate::home::is_file(&self.images.join(path)) {
+                    return Err(format!("no saved image {path:?}"));
+                }
+                crate::home::read_image(&self.images.join(path), self.image_limit)
+                    .map_err(|e| format!("cannot read the image {path:?}: {e}"))?
+            } else {
+                crate::home::read_image(Path::new(path), self.image_limit)
+                    .map_err(|e| format!("cannot read the image {path:?}: {e}"))?
+            };
+            if bytes.len() > self.image_limit {
+                return Err(format!("the image {path:?} is over {} MiB", self.image_limit / (1024 * 1024)));
+            }
+            let Some(ext) = crate::store::image_ext(&bytes) else {
+                return Err(format!("{path:?} is not a PNG, JPEG, GIF or WebP image"));
+            };
+            let mime = crate::store::IMAGE_TYPES.iter().find(|(e, _)| *e == ext).map_or("", |(_, m)| *m);
+            let headers = [("content-type", mime), (COMPUTER_HEADER, computer())];
+            let mut reply =
+                send(&self.host, "POST", "/api/images", &headers, &bytes).await.map_err(|_| unreachable(&self.host))?;
+            let mut body = String::new();
+            reply.body.read_to_string(&mut body).await.map_err(|_| unreachable(&self.host))?;
+            let answer: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            if reply.status != 200 {
+                let said = answer["error"].as_str().unwrap_or("the board refused it");
+                return Err(format!("The shared board did not take the image {path:?}: {said}"));
+            }
+            let Some(file) = answer["file"].as_str() else {
+                return Err(format!("The shared board did not take the image {path:?}."));
+            };
+            named.push(file.to_string());
+        }
+        args.insert("images".into(), Value::String(named.join(",")));
+        Ok(())
     }
 
     /// Names are their content's hash, so a copy never goes stale.
@@ -492,6 +541,57 @@ mod tests {
         for bad in ["", "127.0.0.1", "localhost", "localhost:4300", "0.0.0.0", "a b", "evil.com/x", "u@host"] {
             assert!(address(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn images_an_agent_names_by_path_go_to_the_shared_board() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let app = axum::Router::new().route(
+                "/api/images",
+                axum::routing::post({
+                    let seen = seen.clone();
+                    move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                        let seen = seen.clone();
+                        async move {
+                            let mime = headers.get("content-type").and_then(|v| v.to_str().ok());
+                            seen.lock().unwrap().push((mime.map(String::from), body.to_vec()));
+                            axum::Json(json!({ "file": "0123456789abcdef.png" }))
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let tmp = tempfile::tempdir().unwrap();
+            let shot = tmp.path().join("shot.png");
+            std::fs::write(&shot, b"\x89PNG\r\n\x1a\nscreenshot").unwrap();
+            let upstream = Upstream::new(host, tmp.path(), &[], &tmp.path().join("images"), 25 * 1024 * 1024);
+            let mut args = json!({ "images": shot.display().to_string() }).as_object().unwrap().clone();
+            upstream.upload_images(&mut args).await.unwrap();
+            assert_eq!(args["images"], "0123456789abcdef.png");
+            assert_eq!(
+                &seen.lock().unwrap()[..],
+                [(Some("image/png".to_string()), b"\x89PNG\r\n\x1a\nscreenshot".to_vec())]
+            );
+
+            // A file that is not an image is refused before anything is sent.
+            let notes = tmp.path().join("notes.txt");
+            std::fs::write(&notes, "not an image").unwrap();
+            let mut args = json!({ "images": notes.display().to_string() }).as_object().unwrap().clone();
+            let refused = upstream.upload_images(&mut args).await.unwrap_err();
+            assert!(refused.contains("is not a PNG, JPEG, GIF or WebP image"), "{refused}");
+
+            // A path that looks like a saved name is uploaded and checked, not trusted.
+            let lookalike = tmp.path().join("0123456789abcdef.png");
+            std::fs::write(&lookalike, "not an image").unwrap();
+            let mut args = json!({ "images": lookalike.display().to_string() }).as_object().unwrap().clone();
+            let refused = upstream.upload_images(&mut args).await.unwrap_err();
+            assert!(refused.contains("is not a PNG, JPEG, GIF or WebP image"), "{refused}");
+        });
     }
 
     #[test]

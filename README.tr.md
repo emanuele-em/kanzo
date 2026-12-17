@@ -92,7 +92,7 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 - **Liste görünümü:** liste simgesi aynı görevleri sıralanıp gruplanabilen satırlar olarak gösterir.
 - **İnsan görevleri:** bir görevi Human olarak işaretlersen ajanlar onu sana bırakır. Kişi simgesi yalnızca bunları gösterir.
 - **Öncelik:** bir göreve P0 (en yüksek) ile P3 arasında bir öncelik ver. Ajanlar önce yüksek öncelikli görevleri alır; önceliği olmayan bir görev P2 sayılır, yani öncelik kullanmayan bir pano eskisi gibi çalışır. Liste önceliğe göre sıralanıp gruplanabilir. Ajanlar bunu `priority` ile ayarlar. Settings'te Priority'yi kapatırsan ajanlar yine sütundaki sıraya göre gider.
-- **Görseller:** bir göreve ya da yoruma yapıştır veya sürükleyip bırak.
+- **Görseller:** bir göreve ya da yoruma yapıştır veya sürükleyip bırak. Ajanlar dosyaları yolla ekler: `create_task`, `update_task` ve `add_comment` için `images` argümanına PNG, JPEG, GIF veya WebP dosyalarının virgülle ayrılmış yollarını ver; her biri en fazla `image_limit` MiB (varsayılan 25 MiB) olabilir; `file://` bağlantısı da çalışır. Katılınan bir panoda dosya ajanın bilgisayarında okunur ve yüklenir.
 - **Başka projeye taşıma:** görev panelinden projeyi seç. Numarası aynı kalır, yani `api#12` `web#12` olur. Ajanlar bunu `project` ile taşır.
 - **Bağlantılar:** göreve bir URL ver (örneğin pull request'i) ve kartından aç. Ajanlar bunu `url` ile ayarlar.
 - **Dosyalar:** bir açıklamada ya da yorumda `[ad](file:///yol)` editöründe açılır.
@@ -342,9 +342,13 @@ Her şey `~/kanzo` içinde durur: pano `kanzo.db`'de, ayarlar `config.toml`'da. 
 port = 4242
 listen = "127.0.0.1"   # sharing opens the board to your network; "0.0.0.0" keeps it open
 mcp_http = true        # MCP at /mcp
+image_storage = "images"   # any folder in the data folder, or "blob" to keep new images' bytes in kanzo.db (applies after a restart)
+image_limit = 25           # in MiB, largest image an upload may have
 editor = "/usr/local/bin/cursor"   # opens file:/// links; on macOS, your text editor without it
 hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board under, at the root or a path like /kanzo/; they can't open files or change sharing
 ```
+
+İkisi görsellerle ilgili: `image_storage`, yeni görüntü dosyalarının tutulacağı veri klasöründeki klasörü adlandırır (varsayılan `"images"`); `"blob"` ise yeni eklerin baytlarını bunun yerine `kanzo.db`'de tutar (ek başına bir kopya). `image_limit`, bir yüklemenin sahip olabileceği en büyük görüntüdür, MiB cinsinden (varsayılan 25 MiB). İkisi de bir sonraki başlatmadan itibaren yeni eklenen görüntüler için geçerlidir; zaten kaydedilmiş olanlar oldukları yerde kalır ve sunulmaya devam eder.
 
 Bu ayarlar her makinede ayrı kalır: `kanzo sync` onları dışarıda bırakır.
 

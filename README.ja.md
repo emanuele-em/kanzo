@@ -92,7 +92,7 @@ kanzo
 - **リスト表示:** リストアイコンを押すと、同じタスクを行として表示し、並べ替えやグループ化ができます。
 - **人間向けのタスク:** タスクを Human にすると、エージェントはそのタスクをあなたに任せます。人のアイコンを押すと、それらのタスクだけが表示されます。
 - **優先度:** タスクに P0（最高）から P3 までの優先度を付けられます。エージェントは優先度の高いタスクから取り、優先度のないタスクは P2 として扱うので、優先度を使わないボードはこれまでどおりに動きます。リストは優先度で並べ替えやグループ分けができます。エージェントは `priority` で設定します。Settings で Priority をオフにすると、エージェントはまた列の順にタスクを取ります。
-- **画像:** タスクやコメントに貼り付けるか、ドロップしてください。
+- **画像:** タスクやコメントに貼り付けるか、ドロップしてください。エージェントはパスでファイルを添付します。`create_task`、`update_task`、`add_comment` の `images` 引数に、PNG、JPEG、GIF、WebP ファイルへのカンマ区切りのパスを指定します（各ファイルは最大 `image_limit` MiB、デフォルトは 25 MiB）。`file://` リンクも使えます。共有ボードに参加している場合、ファイルはエージェントのコンピューターで読み取られてアップロードされます。
 - **別のプロジェクトへの移動:** タスクのパネルで移動先を選びます。番号はそのままなので、`api#12` は `web#12` になります。エージェントは `project` で移動します。
 - **リンク:** タスクにプルリクエストなどの URL を設定すると、カードから開けます。エージェントは `url` で設定します。
 - **ファイル:** 説明やコメントに `[name](file:///path)` と書くと、エディターで開けます。
@@ -342,9 +342,13 @@ git はトークンを `~/.git-credentials` に、自分のユーザーだけが
 port = 4242
 listen = "127.0.0.1"   # sharing opens the board to your network; "0.0.0.0" keeps it open
 mcp_http = true        # MCP at /mcp
+image_storage = "images"   # any folder in the data folder, or "blob" to keep new images' bytes in kanzo.db (applies after a restart)
+image_limit = 25           # in MiB, largest image an upload may have
 editor = "/usr/local/bin/cursor"   # opens file:/// links; on macOS, your text editor without it
 hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board under, at the root or a path like /kanzo/; they can't open files or change sharing
 ```
+
+画像に関係する設定が2つあります。`image_storage` は、新しい画像ファイルを保存するデータフォルダー内のフォルダーを指定します（デフォルトは `"images"`）。`"blob"` を指定すると、新しい画像のバイトが `kanzo.db` に保存されます（添付ごとに1コピー）。`image_limit` はアップロードできる画像の最大サイズを MiB で指定します（デフォルトは 25 MiB）。どちらも次回の起動時から、新しく添付される画像に適用されます。すでに保存された画像はそのまま残り、引き続き表示されます。
 
 これらの設定は各マシンに残り、`kanzo sync` の対象には含まれません。
 

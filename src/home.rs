@@ -32,6 +32,15 @@ mcp_http = true
 # from another computer, so they can't open files or change sharing.
 # hosts = ["board.example.ts.net"]
 
+# Where attached images are stored: a folder in the data folder, like
+# "images" (the default); "blob" keeps new attachments' bytes in
+# kanzo.db instead (a copy per attachment). Applies from the next start to
+# images attached afterwards; ones already saved stay where they are.
+image_storage = "images"
+
+# Largest image an upload may have, in MiB.
+image_limit = 25
+
 # The editor that file:/// links in tasks open in, as a full path. Without it,
 # macOS uses your default text editor, and other systems can't open them.
 # editor = "/usr/local/bin/cursor"
@@ -65,6 +74,22 @@ pub struct Config {
     pub mcp_http: bool,
     pub editor: Option<PathBuf>,
     pub hosts: Vec<String>,
+    /// Folder in the data folder for new images' files, or "blob" for kanzo.db.
+    pub image_storage: String,
+    /// Largest image an upload may have, in MiB.
+    pub image_limit: u64,
+}
+
+impl Config {
+    /// Whether newly attached images keep their bytes in the database.
+    pub fn blob_images(&self) -> bool {
+        self.image_storage == "blob"
+    }
+
+    /// The largest image an upload may have, in bytes.
+    pub fn image_limit_bytes(&self) -> usize {
+        (self.image_limit * 1024 * 1024) as usize
+    }
 }
 
 impl Default for Config {
@@ -76,6 +101,8 @@ impl Default for Config {
             mcp_http: true,
             editor: None,
             hosts: Vec::new(),
+            image_storage: String::from("images"),
+            image_limit: store::DEFAULT_IMAGE_LIMIT_MB,
         }
     }
 }
@@ -115,6 +142,24 @@ impl Home {
         write_if_missing(&path, CONFIG_TEMPLATE)?;
         let text = fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         home.config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
+        // A folder name stays inside the data folder: no absolute path, no parent hops.
+        // "blob" is the one value that is not a folder.
+        let storage = Path::new(&home.config.image_storage);
+        let folder_ok = home.config.image_storage == "blob"
+            || (!storage.as_os_str().is_empty()
+                && storage.is_relative()
+                && storage
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)));
+        if !folder_ok {
+            bail!(
+                "image_storage in {} must be \"blob\" or a folder inside the data folder, like \"images/\"",
+                path.display()
+            );
+        }
+        if !(1..=1024).contains(&home.config.image_limit) {
+            bail!("image_limit in {} must be between 1 and 1024 (MiB)", path.display());
+        }
         drop(lock);
 
         home.store()?.migrate()?;
@@ -157,8 +202,10 @@ impl Home {
 
     /// Callers keep it for one operation only, so a database replaced by `kanzo sync`
     /// is picked up on the next one. The shared lock lets sync wait for it to finish.
+    /// The store also learns the `image_storage` setting, so the board and the
+    /// agents attach images the same way.
     pub fn store(&self) -> store::Result<Store> {
-        Store::open(&self.db_path(), self.lock_shared()?)
+        Store::open_with_images(&self.db_path(), self.lock_shared()?, self.config.blob_images(), self.images())
     }
 
     fn lock_shared(&self) -> store::Result<Option<File>> {
@@ -200,7 +247,13 @@ impl Home {
     }
 
     pub fn images(&self) -> PathBuf {
-        self.dir.join("images")
+        // In blob mode this folder only stages uploads until their bytes move into the database.
+        if self.config.blob_images() { self.dir.join("images") } else { self.dir.join(&self.config.image_storage) }
+    }
+
+    /// An image as Kanzo stores it: named by its content's hash, so it never changes and is stored once.
+    pub fn save_image(&self, bytes: &[u8], ext: &str) -> io::Result<PathBuf> {
+        save_image(&self.images(), bytes, ext)
     }
 
     /// The same image can be attached in several places, and is stored once.
@@ -293,6 +346,43 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Saves an image in `dir`, named by its content's hash, and returns its path.
+/// The same image can be attached in several places, and is stored once.
+pub fn save_image(dir: &Path, bytes: &[u8], ext: &str) -> io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let path = dir.join(format!("{:016x}.{ext}", hasher.finish()));
+    // Anything else at that name, like a symlink, is replaced rather than reused.
+    if !is_file(&path) {
+        write_whole(&path, bytes)?;
+    }
+    Ok(path)
+}
+
+/// Whether `path` is a regular file, not a symlink or a folder.
+pub fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Reads an image, at most one byte past `limit`, so a huge file is refused without loading it whole.
+pub fn read_image(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Agents often name a file by its `file://` link; the path is what Kanzo reads.
+pub fn image_path(named: &str) -> &str {
+    let path = named.strip_prefix("file://").unwrap_or(named);
+    // `file:///C:/shot.png` on Windows names the drive, not a folder on it.
+    match path.strip_prefix('/') {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => path,
+    }
+}
+
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -319,6 +409,72 @@ pub(crate) fn change_counter(db: &Path) -> Option<[u8; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_limit_defaults_to_25_mib_and_is_checked() {
+        // Unset means 25 MiB.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(home.config.image_limit, 25);
+        assert_eq!(home.config.image_limit_bytes(), 25 * 1024 * 1024);
+        // A generated config carries both settings actively, at their defaults.
+        let written = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        assert!(written.contains("\nimage_storage = \"images\"\n"), "{written}");
+        assert!(written.contains("\nimage_limit = 25\n"), "{written}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.toml"), "image_limit = 1\n").unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(home.config.image_limit_bytes(), 1024 * 1024);
+
+        for invalid in ["0", "1025"] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("config.toml"), format!("image_limit = {invalid}\n")).unwrap();
+            let err = Home::open(tmp.path().to_path_buf()).unwrap_err();
+            assert!(format!("{err:#}").contains("image_limit"), "{invalid}: {err:#}");
+        }
+    }
+
+    #[test]
+    fn image_storage_defaults_to_images_and_accepts_any_folder() {
+        // Unset means the images/ folder, as does naming it.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(home.config.image_storage, "images");
+        assert!(!home.config.blob_images());
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.toml"), "image_storage = \"images/\"\n").unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(home.config.image_storage, "images/");
+        assert_eq!(home.images(), tmp.path().join("images"));
+
+        // The trailing slash is optional; both spellings name the same folder.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.toml"), "image_storage = \"images\"\n").unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(home.config.image_storage, "images");
+        assert_eq!(home.images(), tmp.path().join("images"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.toml"), "image_storage = \"blob\"\n").unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert!(home.config.blob_images());
+        assert_eq!(home.store().unwrap().image_blob("0123456789abcdef.png").unwrap(), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.toml"), "image_storage = \"bogus/\"\n").unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        assert!(!home.config.blob_images());
+        assert_eq!(home.images(), tmp.path().join("bogus"));
+
+        for unsafe_storage in ["../outside", "/tmp/outside", ""] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("config.toml"), format!("image_storage = \"{unsafe_storage}\"\n")).unwrap();
+            let err = Home::open(tmp.path().to_path_buf()).unwrap_err();
+            assert!(format!("{err:#}").contains("image_storage"), "{unsafe_storage}: {err:#}");
+        }
+    }
 
     #[test]
     fn first_open_creates_files() {
