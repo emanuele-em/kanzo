@@ -368,6 +368,10 @@ Settings on the board:
 
 Measured on an Apple M4.
 
+## Community integrations
+
+[Kanzo for VS Code](https://github.com/philipdenys/kanzo-vscode) lets you view the board in an editor tab and turn TODO comments into tasks. Philip Denys maintains the extension independently.
+
 ## License
 
 [AGPL-3.0](LICENSE): use it, change it and share it; if you offer a changed version over a network, share its source too. To help, see [CONTRIBUTING](.github/CONTRIBUTING.md).
