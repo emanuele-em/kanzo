@@ -11,6 +11,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-emanuele-em-kanzo-b130dbfc/badge.svg)](https://www.tensorblock.co/mcp/servers/github-emanuele-em-kanzo-b130dbfc)
+
 <p align="center">
   <a href="README.md">English</a> | <a href="README.zh.md">简体中文</a> | Türkçe | <a href="README.ja.md">日本語</a>
 </p>
