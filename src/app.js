@@ -1749,11 +1749,79 @@ for (const [zone, toComment] of [[$("#p-desc").closest(".section"), false], [$("
 }
 
 const cleanTags = (text) => [...new Set(text.split(",").map((t) => t.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean))];
+
+let tagResults = [], tagSelected = 0;
+
+function knownTags() {
+  const tags = new Set();
+  for (const t of state.board?.tasks || []) for (const tag of t.tags || []) tags.add(tag);
+  for (const tag of panelTask?.tags || []) tags.add(tag);
+  return [...tags].sort((a, b) => a.localeCompare(b));
+}
+
+function closeTagSuggest() {
+  tagResults = [];
+  const list = $("#p-tags-list");
+  list.hidden = true;
+  list.replaceChildren();
+  $("#p-tags").setAttribute("aria-expanded", "false");
+}
+
+function highlightMatch(text, words) {
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf(words);
+  if (idx === -1) return el("span", {}, text);
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + words.length);
+  const after = text.slice(idx + words.length);
+  return el("span", {}, before, el("strong", {}, match), after);
+}
+
+function findTagSuggest() {
+  const input = $("#p-tags");
+  const parts = input.value.split(",").map((part) => part.trim());
+  const words = parts[parts.length - 1].toLowerCase();
+  const used = new Set(parts.slice(0, -1).filter(Boolean).map((t) => t.toLowerCase()));
+  if (!words) { closeTagSuggest(); return; }
+  tagResults = knownTags().filter((t) => !used.has(t) && t.includes(words)).slice(0, 8);
+  tagSelected = 0;
+  const list = $("#p-tags-list");
+  if (!tagResults.length) { closeTagSuggest(); return; }
+  list.replaceChildren(...tagResults.map((tag, i) => el("button", { type: "button", tabindex: "-1", role: "option", class: "result" + (i === 0 ? " selected" : ""),
+                                                                     onmousemove: () => selectTagSuggest(i),
+                                                                     onmousedown: (e) => { e.preventDefault(); pickTagSuggest(tag); } },
+    el("span", {}, highlightMatch(tag, words)))));
+  list.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  highlight("search", list, wordsOf(words));
+}
+
+function selectTagSuggest(i) {
+  const rows = $("#p-tags-list").querySelectorAll(".result");
+  if (!rows.length) return;
+  tagSelected = (i + rows.length) % rows.length;
+  rows.forEach((r, j) => r.classList.toggle("selected", j === tagSelected));
+  rows[tagSelected].scrollIntoView({ block: "nearest" });
+}
+
+function pickTagSuggest(tag) {
+  const input = $("#p-tags");
+  const kept = input.value.split(",").slice(0, -1).map((part) => part.trim()).filter(Boolean);
+  input.value = [...kept, tag].join(", ") + ", ";
+  closeTagSuggest();
+  input.focus();
+}
+
+$("#p-tags").addEventListener("input", () => findTagSuggest());
 $("#p-tags").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); e.target.blur(); }
+  const listed = tagResults.length > 0;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && listed) { e.preventDefault(); selectTagSuggest(tagSelected + (e.key === "ArrowDown" ? 1 : -1)); }
+  else if (e.key === "Enter") { e.preventDefault(); if (listed) pickTagSuggest(tagResults[tagSelected]); else e.target.blur(); }
+  else if (e.key === "Escape" && !$("#p-tags-list").hidden) { e.stopPropagation(); closeTagSuggest(); }
   else if (e.key === "Escape") leaveField(e);
 });
 $("#p-tags").addEventListener("blur", (e) => {
+  closeTagSuggest();
   if (!panelTask) return;
   const tags = cleanTags(e.target.value);
   if (tags.join(",") !== panelTask.tags.join(",")) patchTask({ tags: tags.join(", ") });
