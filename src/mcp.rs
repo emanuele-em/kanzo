@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::http::request::Parts;
@@ -16,7 +17,7 @@ use rmcp::model::{
     ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::session::local::{LocalSessionManager, SessionConfig};
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -103,6 +104,20 @@ async fn serve_stdio(server: Kanzo) -> Result<()> {
     Ok(())
 }
 
+/// Agent sessions live longer than one conversation: an MCP client such as OpenMausBot keeps its
+/// session id between turns and goes back to work hours later. rmcp closes idle sessions after five
+/// minutes, so a later request gets 404 until the client opens a new session. A day keeps live agents
+/// connected while still cleaning up sessions whose process ended without saying goodbye.
+const MCP_SESSION_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn session_manager() -> LocalSessionManager {
+    let mut sessions = LocalSessionManager::default();
+    let mut config = SessionConfig::default();
+    config.keep_alive = Some(MCP_SESSION_IDLE);
+    sessions.session_config = config;
+    sessions
+}
+
 /// `web::protect` checks Host and Origin, including when the board listens on the network,
 /// so rmcp's localhost-only list is turned off.
 pub fn http_service(home: Home, shutdown: CancellationToken) -> StreamableHttpService<Kanzo, LocalSessionManager> {
@@ -114,7 +129,7 @@ pub fn http_service(home: Home, shutdown: CancellationToken) -> StreamableHttpSe
     let tool_router = Kanzo::tools();
     StreamableHttpService::new(
         move || Ok(Kanzo { ctx: ctx.clone(), tool_router: tool_router.clone() }),
-        Default::default(),
+        Arc::new(session_manager()),
         config,
     )
 }
@@ -1453,5 +1468,11 @@ mod tests {
         let hint = ctx.project(&store, None).unwrap_err().to_string();
         assert!(hint.contains(store::ALL_ARCHIVED), "{hint}");
         assert!(hint.contains("create_project and repo \"me/new\""), "{hint}");
+    }
+
+    #[test]
+    fn http_sessions_stay_open_between_agent_turns() {
+        assert_eq!(SessionConfig::default().keep_alive, Some(Duration::from_secs(300)));
+        assert_eq!(session_manager().session_config.keep_alive, Some(MCP_SESSION_IDLE));
     }
 }
