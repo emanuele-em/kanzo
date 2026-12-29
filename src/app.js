@@ -1779,6 +1779,9 @@ function highlightMatch(text, words) {
 
 function findTagSuggest() {
   const input = $("#p-tags");
+  const caret = input.selectionStart ?? input.value.length;
+  // Only complete the last segment; editing an earlier tag would otherwise replace the wrong one.
+  if (input.value.slice(caret).includes(",")) { closeTagSuggest(); return; }
   const parts = input.value.split(",").map((part) => part.trim());
   const words = parts[parts.length - 1].toLowerCase();
   const used = new Set(parts.slice(0, -1).filter(Boolean).map((t) => t.toLowerCase()));
