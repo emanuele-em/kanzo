@@ -647,7 +647,7 @@ html:not(.ready) aside { visibility: hidden; }
     <div class="props">
       Status <span><select class="field" id="p-status"></select></span>
       <div data-prop="priority">Priority <span><select class="field" id="p-priority"><option value="">No priority</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select></span></div>
-      <div data-prop="tags">Tags <span><input class="inline" id="p-tags" placeholder="Add tags, like bug, ui" autocomplete="off" spellcheck="false"></span></div>
+      <div data-prop="tags">Tags <span><span class="waits-field"><input class="inline" id="p-tags" placeholder="Add tags, like bug, ui" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="p-tags-list" aria-expanded="false"><span class="results suggest" id="p-tags-list" role="listbox" hidden></span></span></span></div>
       <div data-prop="url">URL <span><input class="inline" id="p-url" type="url" placeholder="Add a link, like a pull request" autocomplete="off" spellcheck="false"></span></div>
       <div data-prop="human">Human <span class="human-field"><label class="switch"><input type="checkbox" id="p-human" aria-label="Human task"><span></span></label><span class="hint">Agents skip it</span></span></div>
       <div data-prop="waiting">Waits on <span><span class="waits-field"><input class="inline" id="p-waits" placeholder="Type to find a task, or api#12" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="p-waits-list" aria-expanded="false"><span class="results suggest" id="p-waits-list" role="listbox" hidden></span></span><span class="links" id="p-waits-links"></span></span></div>
