@@ -503,7 +503,7 @@ function renderNav() {
   const item = (board, archived) => (p) => renaming && renaming.slug === p.slug && board === state.on
     ? el("div", { class: "item renaming" }, icon("folder", projectColor(p.slug, board)), renaming.input)
     : board !== state.on ? el("div", { class: "item" }, link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))))
-    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
+    : el("div", { class: "item has-menu" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
     link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))),
     el("button", { class: "more", title: tr("More"), "aria-label": tr("More for {0}", p.name), "aria-haspopup": "menu",
                    onclick: (e) => toggleProjectMenu(p, e.currentTarget) }, icon("more")));
