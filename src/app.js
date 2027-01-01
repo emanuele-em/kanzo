@@ -306,10 +306,11 @@ function escapeHtml(s) {
 function inline(s) {
   const saved = [];
   const keep = (html) => `\u0000${saved.push(html) - 1}\u0000`;
-  const link = (url, text) => keep(`<a href="${url}" target="_blank" rel="noopener">${text}</a>`);
+  // Keep code and bare URLs LTR without letting them set the direction of the prose.
+  const link = (url, text) => keep(`<a href="${url}" target="_blank" rel="noopener"${text === url ? ' dir="ltr"' : ""}>${text}</a>`);
   s = s
     .replace(/\u0000/g, "")
-    .replace(/`([^`]+)`/g, (_, code) => keep(`<code>${code}</code>`))
+    .replace(/`([^`]+)`/g, (_, code) => keep(`<code dir="ltr">${code}</code>`))
     .replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:|file:\/\/\/)[^\s)\u0000]+)\)/g, (_, text, url) => link(url, emphasis(text)))
     .replace(/(^|[\s(]|<br>)(https?:\/\/[^\s)<\u0000]*[^\s)<\u0000.,;:!?])/g, (_, before, url) => before + link(url, url));
   const restore = (html) => html.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(saved[i]));
@@ -337,10 +338,10 @@ function markdown(src) {
   const out = [];
   let para = [];
   let list = null;
-  const flushPara = () => { if (para.length) out.push(`<p>${inline(para.join("<br>"))}</p>`); para = []; };
+  const flushPara = () => { if (para.length) out.push(`<p dir="auto">${inline(para.join("<br>"))}</p>`); para = []; };
   const flushList = () => {
     if (!list) return;
-    out.push(`<${list.type}>${list.items.join("")}</${list.type}>`);
+    out.push(`<${list.type} dir="auto">${list.items.join("")}</${list.type}>`);
     list = null;
   };
   for (let i = 0; i < lines.length; i++) {
@@ -354,7 +355,7 @@ function markdown(src) {
     } else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
       flushPara(); flushList();
       const n = Math.min(m[1].length, 4);
-      out.push(`<h${n}>${inline(m[2])}</h${n}>`);
+      out.push(`<h${n} dir="auto">${inline(m[2])}</h${n}>`);
     } else if (line.includes("|") && TABLE_DELIMITER.test(lines[i + 1] || "")
                && tableCells(line).length === tableCells(lines[i + 1]).length) {
       // A table may follow a line of text directly, as on GitHub. Its body runs to the
@@ -366,7 +367,7 @@ function markdown(src) {
         `<${tag}${a ? ` style="text-align:${a}"` : ""}>${inline(cells[j] || "")}</${tag}>`).join("") + "</tr>";
       const body = [];
       while (i + 1 < lines.length && lines[i + 1].includes("|")) body.push(row("td", tableCells(lines[++i])));
-      out.push(`<div class="table"><table><thead>${row("th", tableCells(line))}</thead>`
+      out.push(`<div class="table" dir="auto"><table><thead>${row("th", tableCells(line))}</thead>`
         + (body.length ? `<tbody>${body.join("")}</tbody>` : "") + "</table></div>");
     } else if ((m = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/))) {
       flushPara();
@@ -375,20 +376,21 @@ function markdown(src) {
       list = list || { type, items: [] };
       const check = m[2].match(/^\[( |x|X)\]\s+(.*)$/);
       list.items.push(check
-        ? `<li class="check"><input type="checkbox" disabled ${check[1] === " " ? "" : "checked"}> ${inline(check[2])}</li>`
-        : `<li>${inline(m[2])}</li>`);
+        ? `<li class="check"><input type="checkbox" disabled ${check[1] === " " ? "" : "checked"}> <span>${inline(check[2])}</span></li>`
+        : `<li><span>${inline(m[2])}</span></li>`);
     } else if ((m = line.match(/^&gt;\s?(.*)$/))) {
       flushPara(); flushList();
       const quote = [m[1]];
       while (i + 1 < lines.length && (m = lines[i + 1].match(/^&gt;\s?(.*)$/))) { quote.push(m[1]); i++; }
-      out.push(`<blockquote>${inline(quote.join("<br>"))}</blockquote>`);
+      out.push(`<blockquote dir="auto">${inline(quote.join("<br>"))}</blockquote>`);
     } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       flushPara(); flushList();
       out.push("<hr>");
     } else if (line.trim() === "") {
       flushPara(); flushList();
     } else if (list && /^\s{2,}\S/.test(line)) {
-      list.items[list.items.length - 1] = list.items[list.items.length - 1].replace(/<\/li>$/, ` ${inline(line.trim())}</li>`);
+      const last = list.items.length - 1;
+      list.items[last] = list.items[last].replace(/<\/span><\/li>$/, (end) => ` ${inline(line.trim())}${end}`);
     } else {
       flushList();
       para.push(line);
@@ -494,14 +496,14 @@ function renderNav() {
               class: state.on === board && state.project === slug ? "active" : null,
               onclick: (e) => { e.preventDefault(); setProject(slug, board); } },
       glyph,
-      el("span", { class: "name" }, name),
+      el("span", { class: "name", dir: "auto" }, name),
       el("span", { class: "count" }, String(count)));
   // The board on screen's projects can be changed from here; the other's once it is on screen.
   // One in the Archived group keeps its menu, for Restore, but is not dragged: the group has no order.
   const item = (board, archived) => (p) => renaming && renaming.slug === p.slug && board === state.on
     ? el("div", { class: "item renaming" }, icon("folder", projectColor(p.slug, board)), renaming.input)
     : board !== state.on ? el("div", { class: "item" }, link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))))
-    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
+    : el("div", { class: "item has-menu" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
     link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))),
     el("button", { class: "more", title: tr("More"), "aria-label": tr("More for {0}", p.name), "aria-haspopup": "menu",
                    onclick: (e) => toggleProjectMenu(p, e.currentTarget) }, icon("more")));
@@ -627,7 +629,7 @@ $("#nav").addEventListener("dragend", () => {
 
 function startRename(p) {
   closeMenu();
-  const input = el("input", { class: "field", "aria-label": tr("Rename {0}", p.name), spellcheck: "false", autocomplete: "off" });
+  const input = el("input", { class: "field", dir: "auto", "aria-label": tr("Rename {0}", p.name), spellcheck: "false", autocomplete: "off" });
   input.value = p.name;
   renaming = { slug: p.slug, input };
   let finished = false;
@@ -722,7 +724,7 @@ function renderHeader() {
   $("#view").hidden = !projects.length;
   $("#view").setAttribute("aria-pressed", String(isList()));
   $("#filters").replaceChildren(...(projects.length ? savedFilters() : []).map((f, i) =>
-    el("span", { class: "chip" }, el("span", {}, queryNodes(f)),
+    el("span", { class: "chip" }, el("span", { dir: "auto" }, queryNodes(f)),
       el("button", { type: "button", title: tr(`Remove "{0}"`, f), "aria-label": tr("Remove the filter {0}", f),
                      onclick: () => setFilters(savedFilters().filter((_, j) => j !== i)) }, icon("close")))));
   $("#human-only").setAttribute("aria-pressed", String(isHumanOnly()));
@@ -735,7 +737,7 @@ function renderHeader() {
     return;
   }
   header.replaceChildren(
-    el("h1", {}, p.name),
+    el("h1", { dir: "auto" }, p.name),
     el("span", { class: "sub" }, open(p.open)),
     // A board on an older version sends no repo_urls.
     ...p.repos.map((r, i) => {
@@ -862,7 +864,9 @@ function renderList(tasks, all, more) {
   }
   const names = group === "tags" ? [...groups.keys()].sort((a, b) => !a - !b || a.localeCompare(b)) : [...groups.keys()];
   $("#list").replaceChildren(...names.flatMap((g) => !groups.get(g).length ? [] : [
-    group ? el("h2", { style: group === "status" ? "text-transform:capitalize" : null }, g || (group === "priority" ? tr("No priority") : "No tag"), el("span", { class: "count" }, String(groups.get(g).length))) : null,
+    group ? el("h2", { style: group === "status" ? "text-transform:capitalize" : null },
+      el("bdi", {}, g || (group === "priority" ? tr("No priority") : "No tag")),
+      el("span", { class: "count" }, String(groups.get(g).length))) : null,
     ...groups.get(g).map((t) => card(t, all, true)),
   ]).filter(Boolean), ...more);
 }
@@ -1047,9 +1051,9 @@ function highlight(name, root, words) {
 }
 
 function summary(t, ...extra) {
-  const chips = [...extra.filter(Boolean), ...(isPropertyHidden("tags") ? [] : t.tags.map((tag) => el("span", { class: "tag" }, tag)))];
+  const chips = [...extra.filter(Boolean), ...(isPropertyHidden("tags") ? [] : t.tags.map((tag) => el("span", { class: "tag", dir: "auto" }, tag)))];
   return [
-    t.description ? el("span", { class: "desc" }, plainText(t.description)) : null,
+    t.description ? el("span", { class: "desc", dir: "auto" }, plainText(t.description)) : null,
     chips.length ? el("span", { class: "tags" }, chips) : null,
   ];
 }
@@ -1070,7 +1074,7 @@ function urlChip(t) {
 // Who took a task in doing, like an agent, and when it last changed: one that died leaves a
 // card that only gets older. The server clears the name when the task leaves doing.
 function takenChip(t) {
-  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, t.taken_by, " · ", ago(t.updated_at)) : null;
+  return t.taken_by ? el("span", { class: "taken", title: tr("Taken by {0}", t.taken_by) }, el("bdi", {}, t.taken_by), " · ", ago(t.updated_at)) : null;
 }
 
 // Only on cards, like the URL. Most tasks have no waiting_on at all, to keep the board's reply small.
@@ -1217,7 +1221,7 @@ function card(t, showProject, row) {
     row ? statusIcon(t.status) : null,
     el("div", { class: "head" },
       t.priority == null ? null : el("span", { class: `prio p${t.priority}`, title: tr("Priority") }, priorityLabel(t)),
-      el("div", { class: "title" }, t.title),
+      el("div", { class: "title", dir: "auto" }, t.title),
       t.human ? el("span", { class: "human-mark", title: tr("Human task: agents skip it") }, icon("human")) : null,
       // On a board card the words get their own line, so a narrow column keeps room for the title.
       row ? escalated : null,
@@ -1412,7 +1416,7 @@ let panelWaits = "";
 const drafts = new Map();
 
 const taskLink = (t) => el("button", { type: "button", class: "tag", title: key(t), onclick: () => pick(t) },
-  statusIcon(t.status), el("span", {}, t.title));
+  statusIcon(t.status), el("span", { dir: "auto" }, t.title));
 
 async function openTask(id) {
   if (state.menu === PROJECT_PICK_MENU) closeMenu();
@@ -1496,7 +1500,7 @@ async function refreshTask() {
     body.innerHTML = markdown(c.body);
     const attached = images.filter((i) => i.comment_id === c.id);
     return el("div", { class: "comment" },
-      el("div", { class: "who" }, el("b", {}, c.author), " · ", timeEl(c.created_at),
+      el("div", { class: "who" }, el("b", { dir: "auto" }, c.author), " · ", timeEl(c.created_at),
         el("button", { class: "remove", title: tr("Delete comment"), "aria-label": tr("Delete comment"),
                        onclick: () => deleteComment(c) }, icon("trash"))),
       c.body ? body : null,
@@ -1535,7 +1539,7 @@ function toggleProjectPick(button) {
     ...projects.map((p) => el("button", { type: "button", role: "menuitemradio", "aria-checked": String(p.slug === current),
                                           onclick: () => pickTaskProject(p.slug) },
       el("span", { class: "dot", style: `background:${projectColor(p.slug)}` }),
-      el("span", { class: "name" }, p.name),
+      el("span", { class: "name", dir: "auto" }, p.name),
       p.slug === current ? el("span", { class: "value" }, icon("check")) : null)));
   document.body.append(menu);
   const r = button.getBoundingClientRect();
@@ -1799,7 +1803,7 @@ async function findWaits() {
                                                                      // Before the field loses focus, which would save half a word.
                                                                      onmousedown: (e) => { e.preventDefault(); pickWait(t); } },
       el("span", { class: "mono" }, `#${t.id}`),
-      el("span", { class: "title" }, t.title),
+      el("span", { class: "title", dir: "auto" }, t.title),
       el("span", { class: "meta" }, t.status))));
     if (!waitResults.length) list.append(el("span", { class: "note" }, "No tasks match."));
     list.hidden = false;
@@ -1902,7 +1906,7 @@ async function runSearch() {
       ...results.map((t, i) => el("button", { type: "button", class: "result" + (i === 0 ? " selected" : ""),
                                              onmousemove: () => select(i), onclick: () => pick(t) },
         el("span", { class: "dot", style: `background:${projectColor(t.project)}` }),
-        el("span", { class: "body" }, el("span", { class: "title" }, t.title), ...summary(t)),
+        el("span", { class: "body" }, el("span", { class: "title", dir: "auto" }, t.title), ...summary(t)),
         el("span", { class: "meta" },
           t.comments ? el("span", { class: "comments", title: plural(t.comments, "comment") },
                           icon("comment"), String(t.comments)) : null,

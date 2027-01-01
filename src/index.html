@@ -64,15 +64,17 @@ aside {
 .brand .ghost + .ghost { margin-left: 0; }
 .syncing svg { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
-.nav { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.nav { --more-size: 28px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .ghost, .nav a {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px;
-  background: none; color: inherit; text-align: left; text-decoration: none; white-space: nowrap;
+  background: none; color: inherit; text-align: start; text-decoration: none; white-space: nowrap;
 }
 .ghost:hover, .ghost:focus-visible, .nav a:hover, .nav a:focus-visible { background: var(--hover); }
 .nav a.active { background: var(--active); }
 .nav a .name { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .nav a .count { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* A hidden count still reserves space for the menu button. */
+.nav .has-menu .count { min-width: var(--more-size); text-align: end; }
 .nav .label { color: var(--faint); padding: 18px 10px 6px; }
 .nav .item { position: relative; }
 /* The Archived group: archived projects with no open task, under a heading like the label above. */
@@ -87,7 +89,7 @@ aside {
 .nav .board-sep { height: 1px; margin: 12px 10px 4px; background: var(--border); }
 .nav .more {
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none;
-  width: 28px; height: 28px; padding: 5px; border: 0; border-radius: 8px; background: none; color: var(--muted);
+  width: var(--more-size); height: var(--more-size); padding: 5px; border: 0; border-radius: 8px; background: none; color: var(--muted);
 }
 .nav .more:hover, .nav .item.menu-open .more { color: var(--text); }
 .nav .item:hover .more, .nav .item:focus-within .more, .nav .item.menu-open .more { display: block; }
@@ -102,7 +104,7 @@ aside {
 }
 .menu button {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px;
-  background: none; text-align: left;
+  background: none; text-align: start;
 }
 .menu button:hover, .menu button:focus-visible { background: var(--hover); }
 .menu button.danger { color: var(--danger); }
@@ -181,12 +183,12 @@ header .repo-link .icon svg { width: 14px; height: 14px; }
 }
 .query-mirror > span, .chip > span:first-child { white-space: pre; }
 /* Room to scroll as far as the input does, with its clear button. */
-.query-mirror > span { padding-right: 40px; }
+.query-mirror > span { padding-inline-end: 40px; }
 /* Color only, no weight or padding: the text has to stay exactly under the input's caret. */
 .qualifier-key { color: var(--link); }
 .chip .qualifier-key { font-weight: 600; }
 /* Stops where the input's text does, before its clear button. */
-#filter-box .query-mirror { padding: 0 15px; font-size: 13px; clip-path: inset(0 28px 0 0); }
+#filter-box .query-mirror { margin-inline-start: 15px; margin-inline-end: 28px; font-size: 13px; }
 #filter {
   width: 180px; height: 35px; padding: 0 14px; border: 1px solid var(--border); border-radius: 99px;
   background: transparent; font: inherit; font-size: 13px; outline: none;
@@ -357,7 +359,7 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .panel .inline:hover, .panel .inline:focus { background: var(--hover); }
 .panel .desc-view { cursor: text; }
 .panel .title-input { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
-.props { display: grid; grid-template-columns: 96px 1fr; gap: 8px 12px; align-items: center; color: var(--muted); }
+.props { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 12px; align-items: center; color: var(--muted); }
 .props select { width: auto; padding: 4px 30px 4px 12px; border-radius: 99px; text-transform: capitalize; }
 .props span { color: var(--text); }
 .props > [data-prop] { display: contents; }
@@ -435,15 +437,18 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md .table { margin: 0 0 .6em; }
 .md h1, .md h2, .md h3, .md h4 { margin: .8em 0 .4em; font-size: 15px; }
 .md h1 { font-size: 17px; }
-.md ul, .md ol { padding-left: 1.3em; }
-.md li.check { list-style: none; margin-left: -1.3em; }
+/* Read each line independently across <br>. In lists only the text changes direction,
+   so the markers and checkboxes stay on the same side. */
+.md p, .md blockquote, .md li > span, .md th, .md td { unicode-bidi: plaintext; }
+.md ul, .md ol { padding-inline-start: 1.3em; }
+.md li.check { list-style: none; margin-inline-start: -1.3em; }
 .md code { background: var(--code); border-radius: 6px; padding: 1px 5px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; }
 .md pre { background: var(--code); border-radius: 12px; padding: 10px 12px; overflow-x: auto; }
 .md pre code { padding: 0; background: none; }
-.md blockquote { border-left: 3px solid var(--active); padding-left: 10px; color: var(--muted); }
+.md blockquote { border-inline-start: 3px solid var(--active); padding-inline-start: 10px; color: var(--muted); }
 .md .table { overflow-x: auto; }
 .md table { border-collapse: collapse; }
-.md th, .md td { border: 1px solid var(--active); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md th, .md td { border: 1px solid var(--active); padding: 4px 10px; text-align: start; vertical-align: top; }
 .md th { background: var(--code); font-weight: 600; }
 .md a { color: var(--link); }
 
@@ -529,7 +534,7 @@ label.setting { cursor: pointer; }
 .results .note { color: var(--faint); padding: 14px 12px; }
 .result {
   display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px;
-  background: none; text-align: left;
+  background: none; text-align: start;
 }
 .result.selected { background: var(--hover); }
 .result.selected .tag { background: var(--active); }
@@ -609,7 +614,7 @@ html:not(.ready) aside { visibility: hidden; }
   <header>
     <div class="info" id="header"></div>
     <div id="filters"></div>
-    <span class="query" id="filter-box" hidden><span class="query-mirror" aria-hidden="true"><span></span></span><input type="search" id="filter" placeholder="Filter board" title="Show only the tasks that match, like tag:bug or -status:done (f)" aria-label="Filter the board" autocomplete="off" spellcheck="false"></span>
+    <span class="query" id="filter-box" hidden><span class="query-mirror" dir="auto" aria-hidden="true"><span></span></span><input type="search" id="filter" dir="auto" placeholder="Filter board" title="Show only the tasks that match, like tag:bug or -status:done (f)" aria-label="Filter the board" autocomplete="off" spellcheck="false"></span>
     <span id="list-tools" hidden>
       <label class="pick"><span aria-hidden="true">Sort by</span><select class="field" id="list-sort" aria-label="Sort by"><option value="">Board order</option><option value="updated_at">Updated</option><option value="created_at">Created</option><option value="title">Title</option><option value="priority">Priority</option><option value="id">ID</option></select></label>
       <label class="pick"><span aria-hidden="true">Group by</span><select class="field" id="list-group" aria-label="Group by"><option value="">None</option><option value="status">Status</option><option value="project">Project</option><option value="priority">Priority</option><option value="tags">Tag</option></select></label>
@@ -626,8 +631,8 @@ html:not(.ready) aside { visibility: hidden; }
 <div class="bulk" id="bulk" hidden>
   <span id="bulk-count"></span>
   <select class="field" id="bulk-status" aria-label="Move to"></select>
-  <input class="field" name="add_tags" placeholder="Add tags" autocomplete="off">
-  <input class="field" name="remove_tags" placeholder="Remove tags" autocomplete="off">
+  <input class="field" name="add_tags" dir="auto" placeholder="Add tags" autocomplete="off">
+  <input class="field" name="remove_tags" dir="auto" placeholder="Remove tags" autocomplete="off">
   <button class="ghost danger" id="bulk-delete" title="Delete" aria-label="Delete"><span class="icon" data-icon="trash"></span></button>
   <button class="ghost" id="bulk-clear" title="Clear (Esc)" aria-label="Clear"><span class="icon" data-icon="close"></span></button>
 </div>
@@ -643,21 +648,21 @@ html:not(.ready) aside { visibility: hidden; }
     <button class="ghost" id="p-close" title="Close (Esc)" aria-label="Close"><span class="icon" data-icon="close"></span></button>
   </div>
   <div class="body">
-    <textarea class="inline title-input" id="p-title" rows="1" spellcheck="false" placeholder="Task title"></textarea>
+    <textarea class="inline title-input" id="p-title" dir="auto" rows="1" spellcheck="false" placeholder="Task title"></textarea>
     <div class="props">
       Status <span><select class="field" id="p-status"></select></span>
       <div data-prop="priority">Priority <span><select class="field" id="p-priority"><option value="">No priority</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select></span></div>
-      <div data-prop="tags">Tags <span><input class="inline" id="p-tags" placeholder="Add tags, like bug, ui" autocomplete="off" spellcheck="false"></span></div>
+      <div data-prop="tags">Tags <span><input class="inline" id="p-tags" dir="auto" placeholder="Add tags, like bug, ui" autocomplete="off" spellcheck="false"></span></div>
       <div data-prop="url">URL <span><input class="inline" id="p-url" type="url" placeholder="Add a link, like a pull request" autocomplete="off" spellcheck="false"></span></div>
       <div data-prop="human">Human <span class="human-field"><label class="switch"><input type="checkbox" id="p-human" aria-label="Human task"><span></span></label><span class="hint">Agents skip it</span></span></div>
-      <div data-prop="waiting">Waits on <span><span class="waits-field"><input class="inline" id="p-waits" placeholder="Type to find a task, or api#12" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="p-waits-list" aria-expanded="false"><span class="results suggest" id="p-waits-list" role="listbox" hidden></span></span><span class="links" id="p-waits-links"></span></span></div>
+      <div data-prop="waiting">Waits on <span><span class="waits-field"><input class="inline" id="p-waits" dir="auto" placeholder="Type to find a task, or api#12" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="p-waits-list" aria-expanded="false"><span class="results suggest" id="p-waits-list" role="listbox" hidden></span></span><span class="links" id="p-waits-links"></span></span></div>
       <div data-prop="waiting" id="p-blocks-row">Blocks <span class="links" id="p-blocks"></span></div>
       <div data-prop="created">Created <span id="p-created"></span></div>
       <div data-prop="updated">Updated <span id="p-updated"></span></div>
     </div>
     <div class="section" data-prop="description">
       <h3>Description</h3>
-      <textarea class="inline desc-input" id="p-desc" rows="1" placeholder="Add a description (Markdown)"></textarea>
+      <textarea class="inline desc-input" id="p-desc" dir="auto" rows="1" placeholder="Add a description (Markdown)"></textarea>
       <div class="inline md desc-view" id="p-desc-view" tabindex="0" role="button" aria-label="Edit description" hidden></div>
       <div class="thumbs" id="p-images"></div>
     </div>
@@ -666,7 +671,7 @@ html:not(.ready) aside { visibility: hidden; }
       <div id="p-comments"></div>
       <form class="composer" id="p-comment-form">
         <div class="thumbs" id="p-pending"></div>
-        <textarea id="p-comment" rows="2" placeholder="Add a comment"></textarea>
+        <textarea id="p-comment" dir="auto" rows="2" placeholder="Add a comment"></textarea>
         <button class="send" id="p-send" type="submit" title="Send (⌘↵)" aria-label="Send comment" disabled><span class="icon" data-icon="send"></span></button>
       </form>
     </div>
@@ -765,7 +770,7 @@ html:not(.ready) aside { visibility: hidden; }
     <h2 id="project-title">New project</h2>
     <p>The slug starts each task's key, like api#12.</p>
     <input class="field" name="slug" placeholder="Slug, like api" aria-label="Slug" required autocomplete="off" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9\-]{0,31}" title="Letters, digits and -, up to 32">
-    <input class="field" name="name" placeholder="Name (optional)" aria-label="Name" autocomplete="off">
+    <input class="field" name="name" dir="auto" placeholder="Name (optional)" aria-label="Name" autocomplete="off">
     <input class="field" name="repo" placeholder="Repo: owner/repo or its URL (optional)" aria-label="Repo" autocomplete="off" spellcheck="false">
     <div class="row">
       <button class="btn" type="button" id="new-project-cancel">Cancel</button>
@@ -784,7 +789,7 @@ html:not(.ready) aside { visibility: hidden; }
 </div>
 <div class="search-dialog" id="search-dialog" hidden>
   <div class="search-window" role="dialog" aria-label="Search tasks">
-    <label class="search-field"><span class="icon" data-icon="search"></span><span class="query"><span class="query-mirror" aria-hidden="true"><span></span></span><input id="search" type="search" placeholder="Search tasks" autocomplete="off" spellcheck="false" aria-label="Search tasks"></span></label>
+    <label class="search-field"><span class="icon" data-icon="search"></span><span class="query"><span class="query-mirror" dir="auto" aria-hidden="true"><span></span></span><input id="search" type="search" dir="auto" placeholder="Search tasks" autocomplete="off" spellcheck="false" aria-label="Search tasks"></span></label>
     <div class="results" id="search-results"></div>
   </div>
 </div>
